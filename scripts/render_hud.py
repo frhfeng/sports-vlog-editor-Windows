@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Generic 25 FPS Running Telemetry HUD, Firefly GPS Intro & Title Card Renderer.
-Reads any Garmin/Stryd .fit activity file and emits RGBA streams (or preview PNGs):
+Reads any Garmin / COROS / Stryd .fit activity file and emits RGBA streams (or preview PNGs):
   - --mode firefly:        640x520 RGBA overlay at 25fps (composite at screen (1240, 220))
   - --mode hud:            780x860 RGBA dual-strip at 25fps
                            (left 420x860 -> (0, 190); right 360x860 -> (1560, 190))

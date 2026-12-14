@@ -1,13 +1,13 @@
 ---
 name: sports-vlog-editor
 description: >-
-  End-to-end sports (running, cycling, hiking) vlog editing workflow from raw FIT telemetry and action-camera MP4 clips.
+  End-to-end sports (running, cycling, hiking) vlog editing workflow from raw Garmin / COROS / Stryd FIT telemetry and action-camera MP4 clips.
   Use when the user asks to edit a sports/running/cycling vlog, organize raw media into project folders, align clips with a .fit file,
   render 25fps HUD telemetry overlays (distance, pace, HR, power, wind, elevation, slope, temp, humidity, GPS route),
   add an animated firefly GPS intro, reduce sniffle/breathing noise while preserving footsteps (de-sniff),
-  cut street-crossing head-turns, generate SRT subtitles with Gemini API, export clean/soft-sub/hard-sub versions,
+  cut street-crossing head-turns, generate SRT subtitles with Gemini API, export clean/hard-sub versions,
   mix looped CC0 BGM, or create 16:9 + 4:3 vlog cover images.
-  适用于从 Garmin/Stryd FIT 文件与运动相机视频自动制作跑步/骑行等运动 Vlog 全流程（标准化目录整理、25fps 数据浮层、开场萤火虫轨迹、降吸鼻音、自动粗剪、Gemini 字幕及无字幕/内封软字幕/硬字幕多版本导出、CC0 BGM 混音与 16:9 + 4:3 双比例封面生成）。
+  适用于从 Garmin / 高驰 COROS / Stryd FIT 文件与运动相机视频自动制作跑步/骑行等运动 Vlog 全流程（标准化目录整理、25fps 数据浮层、开场萤火虫轨迹、降吸鼻音、自动粗剪、Gemini 字幕及无字幕/硬字幕导出、CC0 BGM 混音与 16:9 + 4:3 双比例封面生成）。
 ---
 
 # Sports Vlog Editor (`sports-vlog-editor`)

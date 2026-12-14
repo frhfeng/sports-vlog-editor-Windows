@@ -1,8 +1,8 @@
 # sports-vlog-editor
 
-一个面向 **运动相机（Insta360 / GoPro / DJI Action）+ Garmin / Stryd `.fit` 文件** 的开源运动（跑步 / 骑行 / 徒步）Vlog 自动化剪辑 Agent Skill，兼容 Antigravity、Claude Code、Codex 等 AI 编程与创作助手。
+一个面向 **运动相机（Insta360 / GoPro / DJI Action）+ Garmin / 高驰（COROS）/ Stryd `.fit` 文件** 的开源运动（跑步 / 骑行 / 徒步）Vlog 自动化剪辑 Agent Skill，兼容 Antigravity、Claude Code、Codex 等 AI 编程与创作助手。
 
-> Turn raw action-camera MP4 clips and a `.fit` activity file into an organized project folder with a 25fps HUD, firefly GPS intro, de-sniffed audio, CC0 BGM loop, 16:9 + 4:3 covers, and no-sub / soft-sub / hard-sub deliverables.
+> Turn raw action-camera MP4 clips and a Garmin / COROS / Stryd `.fit` activity file into an organized project folder with a 25fps HUD, firefly GPS intro, de-sniffed audio, CC0 BGM loop, 16:9 + 4:3 covers, and no-sub / hard-sub deliverables.
 
 ---
 
