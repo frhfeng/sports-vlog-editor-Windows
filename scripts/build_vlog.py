@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""
+Batch-render and assemble a running vlog from a session_manifest.json:
+  1. Optional spoken intro clip with 25fps firefly GPS overlay (clean voice, no de-sniff)
+  2. Optional 2.5s fade transition title card
+  3. POV running body clips with 25fps dual-strip HUD overlay + optional 3-band sidechain de-sniff
+  4. Lossless concatenation into final rough cut MP4
+"""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
+import os
+import subprocess
+import sys
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+RENDER_HUD = os.path.join(SCRIPT_DIR, "render_hud.py")
+
+HUD_OVER_FILTER = (
+    "[1:v]split=2[h1][h2];"
+    "[h1]crop=420:860:0:0[hl];"
+    "[h2]crop=360:860:420:0[hr];"
+    "[0:v][hl]overlay=0:190:shortest=1[tmp];"
+    "[tmp][hr]overlay=1560:190:shortest=1,format=yuv420p[v]"
+)
+
+DESNIFF_AUDIO_FILTER = (
+    "[0:a]asplit=3[a_low][a_hi][a_det];"
+    "[a_low]lowpass=f=250[low];"
+    "[a_hi]highpass=f=250[hi];"
+    "[a_det]highpass=f=900[det];"
+    "[hi][det]sidechaincompress=threshold=0.004:ratio=20:attack=2:release=220:knee=2.8[hi_ducked];"
+    "[low][hi_ducked]amix=inputs=2:normalize=0[a]"
+)
+
+
+def detect_encoder(choice):
+    if choice != "auto":
+        return choice
+    if sys.platform == "darwin":
+        out = subprocess.check_output(["ffmpeg", "-hide_banner", "-encoders"], stderr=subprocess.DEVNULL).decode("utf-8", errors="ignore")
+        if "h264_videotoolbox" in out:
+            return "h264_videotoolbox"
+    return "libx264"
+
+
+def enc_args(encoder, bitrate):
+    if encoder == "h264_videotoolbox":
+        return ["-c:v", "h264_videotoolbox", "-b:v", bitrate]
+    return ["-c:v", "libx264", "-preset", "medium", "-b:v", bitrate]
+
+
+def render_intro(fit_path, truncate_utc, tz_offset, clip, duration, out_path, encoder, bitrate, fps):
+    dur = duration if duration is not None else clip["duration"]
+    fade_st = max(0.0, dur - 0.3)
+    cmd_hud = [
+        "uv", "run", "--with", "pillow", "--with", "fitparse", "python3", RENDER_HUD,
+        "--fit", fit_path, "--mode", "firefly", "--duration", str(dur), "--fps", str(fps), "--tz-offset", str(tz_offset),
+    ]
+    if truncate_utc:
+        cmd_hud += ["--truncate-end-utc", truncate_utc]
+
+    fc = f"[0:v][1:v]overlay=1240:220:shortest=1,format=yuv420p[v];[0:a]afade=t=out:st={fade_st:.3f}:d=0.3[a]"
+    cmd_ff = [
+        "ffmpeg", "-y", "-loglevel", "warning", "-t", str(dur), "-i", clip["path"],
+        "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "640x520", "-r", str(fps), "-i", "pipe:0",
+        "-filter_complex", fc, "-map", "[v]", "-map", "[a]",
+        *enc_args(encoder, bitrate), "-r", str(fps),
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-t", str(dur), out_path,
+    ]
+    p1 = subprocess.Popen(cmd_hud, stdout=subprocess.PIPE)
+    p2 = subprocess.Popen(cmd_ff, stdin=p1.stdout)
+    p1.stdout.close()
+    if p2.wait() != 0 or p1.wait() != 0:
+        raise RuntimeError(f"Failed rendering intro {clip['name']}")
+
+
+def render_title_card(fit_path, truncate_utc, title_text, out_path, encoder, bitrate, fps, duration=2.5):
+    cmd_tc = [
+        "uv", "run", "--with", "pillow", "--with", "fitparse", "python3", RENDER_HUD,
+        "--fit", fit_path, "--mode", "title_card", "--title-text", title_text,
+        "--duration", str(duration), "--fps", str(fps),
+    ]
+    if truncate_utc:
+        cmd_tc += ["--truncate-end-utc", truncate_utc]
+
+    cmd_ff = [
+        "ffmpeg", "-y", "-loglevel", "warning",
+        "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "1920x1080", "-r", str(fps), "-i", "pipe:0",
+        "-f", "lavfi", "-t", str(duration), "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
+        "-vf", "format=yuv420p", "-map", "0:v", "-map", "1:a",
+        *enc_args(encoder, bitrate), "-r", str(fps),
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-shortest", out_path,
+    ]
+    p1 = subprocess.Popen(cmd_tc, stdout=subprocess.PIPE)
+    p2 = subprocess.Popen(cmd_ff, stdin=p1.stdout)
+    p1.stdout.close()
+    if p2.wait() != 0 or p1.wait() != 0:
+        raise RuntimeError("Failed rendering title card")
+
+
+def render_body_clip(fit_path, truncate_utc, tz_offset, clip, out_path, desniff, encoder, bitrate, fps):
+    cmd_hud = [
+        "uv", "run", "--with", "pillow", "--with", "fitparse", "python3", RENDER_HUD,
+        "--fit", fit_path, "--mode", "hud", "--start-utc", clip["start_utc"],
+        "--duration", str(clip["duration"]), "--fps", str(fps), "--tz-offset", str(tz_offset),
+    ]
+    if truncate_utc:
+        cmd_hud += ["--truncate-end-utc", truncate_utc]
+
+    if desniff:
+        fc = f"{HUD_OVER_FILTER};{DESNIFF_AUDIO_FILTER}"
+        map_a = "[a]"
+    else:
+        fc = HUD_OVER_FILTER
+        map_a = "0:a"
+
+    cmd_ff = [
+        "ffmpeg", "-y", "-loglevel", "warning", "-i", clip["path"],
+        "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "780x860", "-r", str(fps), "-i", "pipe:0",
+        "-filter_complex", fc, "-map", "[v]", "-map", map_a,
+        *enc_args(encoder, bitrate), "-r", str(fps),
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", out_path,
+    ]
+    p1 = subprocess.Popen(cmd_hud, stdout=subprocess.PIPE)
+    p2 = subprocess.Popen(cmd_ff, stdin=p1.stdout)
+    p1.stdout.close()
+    if p2.wait() != 0 or p1.wait() != 0:
+        raise RuntimeError(f"Failed rendering body clip {clip['name']}")
+    return out_path
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Batch-render 25fps HUD vlog and assemble rough cut")
+    parser.add_argument("--manifest", required=True, help="Path to session_manifest.json from inspect_session.py")
+    parser.add_argument("--out", required=True, help="Output rough-cut MP4 path")
+    parser.add_argument("--intro-clip", help="Optional clip filename or path to move to start with firefly GPS intro")
+    parser.add_argument("--intro-duration", type=float, help="Optional trim duration (seconds) for intro clip")
+    parser.add_argument("--title-card", help="Optional 2.5s transition title text between intro and body")
+    parser.add_argument("--desniff", action="store_true", help="Apply 3-band sidechain de-sniff to running body clips")
+    parser.add_argument("--bitrate", default="20M", help="Target video bitrate (default: 20M)")
+    parser.add_argument("--encoder", choices=["auto", "h264_videotoolbox", "libx264"], default="auto")
+    parser.add_argument("--fps", type=int, default=25)
+    parser.add_argument("--workers", type=int, default=2, help="Parallel render workers for body clips (default: 2)")
+    parser.add_argument("--keep-temps", action="store_true", help="Keep intermediate segment MP4s")
+    args = parser.parse_args()
+
+    with open(args.manifest, encoding="utf-8") as f:
+        manifest = json.load(f)
+
+    fit_path = manifest["fit_path"]
+    truncate_utc = manifest.get("truncate_end_utc")
+    tz_offset = manifest.get("tz_offset", 8.0)
+    encoder = detect_encoder(args.encoder)
+
+    out_abs = os.path.abspath(args.out)
+    work_dir = os.path.dirname(out_abs)
+    os.makedirs(work_dir, exist_ok=True)
+
+    intro_obj = None
+    body_clips = []
+    for c in manifest["clips"]:
+        if args.intro_clip and (os.path.abspath(c["path"]) == os.path.abspath(args.intro_clip) or c["name"] == args.intro_clip):
+            intro_obj = c
+        elif c.get("suggested_role", "running") == "running":
+            body_clips.append(c)
+
+    if args.intro_clip and intro_obj is None:
+        raise RuntimeError(f"Intro clip '{args.intro_clip}' not found in manifest.")
+
+    ordered_segments = []
+    temp_files = []
+
+    if intro_obj is not None:
+        intro_seg = os.path.join(work_dir, "_rve_00_intro.mp4")
+        print(f"[Intro] Rendering firefly overlay on {intro_obj['name']} (clean voice)...")
+        render_intro(fit_path, truncate_utc, tz_offset, intro_obj, args.intro_duration, intro_seg, encoder, args.bitrate, args.fps)
+        ordered_segments.append(intro_seg)
+        temp_files.append(intro_seg)
+
+    if args.title_card:
+        tc_seg = os.path.join(work_dir, "_rve_01_title_card.mp4")
+        print(f"[Card] Rendering 2.5s title card '{args.title_card}'...")
+        render_title_card(fit_path, truncate_utc, args.title_card, tc_seg, encoder, args.bitrate, args.fps)
+        ordered_segments.append(tc_seg)
+        temp_files.append(tc_seg)
+
+    body_outs = [None] * len(body_clips)
+    with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
+        futs = {}
+        for idx, c in enumerate(body_clips):
+            seg_path = os.path.join(work_dir, f"_rve_seg_{idx + 1:02d}_{c['name']}")
+            temp_files.append(seg_path)
+            print(f"[Body {idx + 1}/{len(body_clips)}] Queueing {c['name']} ({c['duration']:.1f}s, desniff={args.desniff})...")
+            fut = pool.submit(render_body_clip, fit_path, truncate_utc, tz_offset, c, seg_path, args.desniff, encoder, args.bitrate, args.fps)
+            futs[fut] = (idx, seg_path, c["name"])
+        for fut in as_completed(futs):
+            idx, seg_path, name = futs[fut]
+            fut.result()
+            body_outs[idx] = seg_path
+            print(f"[Body] Finished {name}")
+
+    ordered_segments.extend(body_outs)
+
+    concat_txt = os.path.join(work_dir, "_rve_concat.txt")
+    temp_files.append(concat_txt)
+    with open(concat_txt, "w", encoding="utf-8") as f:
+        for p in ordered_segments:
+            safe_p = p.replace("'", "'\\''")
+            f.write(f"file '{safe_p}'\n")
+
+    print(f"[Concat] Merging {len(ordered_segments)} segments -> {out_abs}")
+    subprocess.check_call([
+        "ffmpeg", "-y", "-loglevel", "warning",
+        "-f", "concat", "-safe", "0", "-i", concat_txt,
+        "-c", "copy", "-movflags", "+faststart", out_abs,
+    ])
+
+    if not args.keep_temps:
+        for p in temp_files:
+            if os.path.exists(p):
+                os.remove(p)
+
+    print(f"Done: {out_abs}")
+
+
+if __name__ == "__main__":
+    main()
