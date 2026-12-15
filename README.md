@@ -14,7 +14,9 @@
 - **右侧**：平台水印安全避让后的海拔、坡度、Stryd 温湿度与实时 GPS 小地图指针；
 - **底部**：Gemini 识别 + Pillow 硬件烧录居中硬字幕，清晰且不遮挡任意浮层。
 
-![25fps HUD & Hardsub Demo](./assets/hud_demo.gif)
+> 🎬 **完整成片观看（Bilibili）**：[西安城墙内圈跑步（BV1kpCDzrEd6）](https://www.bilibili.com/video/BV1kpCDzrEd6/) — 点击链接或下方动图跳转观看完整成片（含萤火虫轨迹开场、25fps 数据浮层、降吸鼻音、硬字幕与 CC0 BGM）。
+
+[![25fps HUD & Hardsub Demo](./assets/hud_demo.gif)](https://www.bilibili.com/video/BV1kpCDzrEd6/)
 
 <details>
 <summary>点击查看 1080p 高清成片截图</summary>
@@ -63,7 +65,7 @@
 
 | 16:9 横屏封面（1920×1080） | 4:3 多端信息流封面（1440×1080） |
 | :---: | :---: |
-| ![16:9 Cover](./assets/cover_16x9.jpg) | ![4:3 Cover](./assets/cover_4x3.jpg) |
+| [![16:9 Cover](./assets/cover_16x9.jpg)](https://www.bilibili.com/video/BV1kpCDzrEd6/) | ![4:3 Cover](./assets/cover_4x3.jpg) |
 
 ---
 
