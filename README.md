@@ -1,8 +1,8 @@
 # sports-vlog-editor
 
-一个面向 **运动相机（Insta360 / GoPro / DJI Action）+ Garmin / 高驰（COROS）/ Stryd `.fit` 文件** 的开源运动（跑步 / 骑行 / 徒步）Vlog 自动化剪辑 Agent Skill，兼容 Antigravity、Claude Code、Codex 等 AI 编程与创作助手。
+一个面向 **运动相机（Insta360 / GoPro / DJI Action）或手机拍摄（横屏 / 9:16 竖屏）+ Garmin / 高驰（COROS）/ Stryd `.fit` 文件** 的开源运动（跑步 / 骑行 / 徒步）Vlog 自动化剪辑 Agent Skill，兼容 Antigravity、Claude Code、Codex 等 AI 编程与创作助手。
 
-> Turn raw action-camera MP4 clips and a Garmin / COROS / Stryd `.fit` activity file into an organized project folder with a 25fps HUD, firefly GPS intro, de-sniffed audio, CC0 BGM loop, 16:9 + 4:3 covers, and no-sub / hard-sub deliverables.
+> Turn phone or action-camera MP4/MOV clips (landscape 16:9 or vertical 9:16) and a Garmin / COROS / Stryd `.fit` activity file into an organized project folder with a smooth multi-fps HUD, firefly GPS intro, de-sniffed audio, CC0 BGM loop, 16:9 / 4:3 / 9:16 covers, and no-sub / hard-sub deliverables.
 
 ---
 
@@ -33,27 +33,39 @@
 
 ---
 
+## 用户需要准备的输入 / Required & Optional Inputs
+
+| 类型 | 输入内容 | 说明与注意事项 |
+| :--- | :--- | :--- |
+| **必选** | **视频片段（`.mp4` / `.mov`）** | 支持 **手机竖拍（9:16，自动处理 `rotation=90` 旋转信息）** 与 **运动相机横屏（16:9）**，自适应 `25 / 30 / 60 fps` 原生帧率。<br>⚠️ **请保留带时间戳的原文件名**（如 `VID_20261213_163105.mp4`）或原始文件的 `creation_time` 元数据，避免通过微信等压缩传输导致拍摄时间丢失。 |
+| **必选** | **运动数据文件（`.fit`）** | 来自 Garmin 佳明 / COROS 高驰 / Stryd 等平台导出的 `.fit` 活动文件；自动解析距离、配速、心率、**步频（Cadence Spm）**、功率、风阻百分比、海拔、坡度、温湿度与 GPS 轨迹。 |
+| **可选** | **标题文案 / 封面指定底图** | 不指定时结合路线、里程与实测数据自动生成，并优先从风景/跟拍背影帧选取封面底图。 |
+| **可选** | **片头口播片段 / 降噪与配乐偏好** | 可指定某段出镜口播作为片头并叠加萤火虫轨迹；竖屏无口播片段时可自动生成 3.5 秒全程轨迹开场卡；支持按需开启降吸鼻音、Gemini 字幕与 CC0 BGM 混音。 |
+
+---
+
 ## 核心能力 / Features
 
-1. **简洁合理的工程目录 (`01_raw / 02_assets` + 根目录直出成品)**
-   - 原始素材（相机 MP4 + `.fit`）与中间资产（BGM / 单独浮层 / 清单）收纳进 `01_raw/` 与 `02_assets/`，**双比例封面图与全套最终成片 / `.srt` 直接放在项目根目录**，方便拖拽上传平台。
-2. **时间戳对齐与 FIT 传感器解析 (`inspect_session.py`)**
-   - 自动解析 `VID_YYYYMMDD_HHMMSS_*` 或 MP4 `creation_time`，按时间线匹配多段相机视频与 `.fit` 轨迹。
-   - 自动截取最后一段视频结束后的多余散步轨迹（`--auto-truncate`），统计真实总里程、平均配速、心率、功率、温度与湿度。
-3. **25fps 平滑数据浮层 + 开场萤火虫轨迹 (`render_hud.py`)**
-   - 采用 **25fps 子帧插值**，公里数 `.01 km` 线性流畅推进，配速 / 心率 / 功率 / 风阻百分比 / 海拔 / 坡度快响应平滑跳动。
-   - 左右双条带水印安全排版，支持无风阻/无功率表设备的自动降级排版。
-   - 2× 超采样抗锯齿青绿萤火虫 GPS 轨迹开场动画 + 居中平铺实时里程跳数，支持 `"正片开始"` 淡入淡出转场卡。
+1. **横屏 16:9 & 手机竖屏 9:16 全兼容 + 规范目录 (`01_raw / 02_assets` + 根目录直出成品)**
+   - 自动识别手机竖拍 `rotation=90` 与横竖屏分辨率，并匹配原生帧率（`25 / 30 / 60 fps`）。
+   - 原始素材与中间资产收纳进 `01_raw/` 与 `02_assets/`，**封面图与最终无字幕版 / 硬字幕版 / `.srt` 直接放在项目根目录**，方便一键上传。
+2. **时间戳对齐、传感器适配与智能轨迹截断 (`inspect_session.py`)**
+   - 自动解析 `VID_YYYYMMDD_HHMMSS_*` 或 MP4/MOV `creation_time`，按时间线匹配多段视频与 `.fit` 轨迹。
+   - **智能截断判断**：仅在末段视频结束后为低速散步时才自动截断尾段多余轨迹；若输入仅是长跑途中的几段精彩跟拍，会自动保留完整全程轨迹。
+3. **多帧率平滑数据浮层 + 萤火虫开场 (`render_hud.py`)**
+   - 子帧平滑插值，公里数 `.01 km` 线性推进；横屏采用左右平台水印安全条带，**竖屏采用 `1080×720` 顶部紧凑双栏布局**（彻底避开中央跑步主体与底部平台文案区）。
+   - 优雅降级传感器支持：有 Stryd 时显示 **Power + Wind %**，纯手表 FIT 时自动切换显示 **Cadence（步频 Spm）**。
+   - 2× 超采样抗锯齿青绿萤火虫 GPS 轨迹开场动画 + 居中平铺实时里程跳数，支持 3.5 秒独立暗底竖屏轨迹开场与 `"正片开始"` 转场卡。
 4. **三频段侧链降吸鼻音 (`build_vlog.py` & `audio-desniff.md`)**
    - 保留 `<=250Hz` 真实落地脚步声，仅对高频吸鼻涕/气流嘶声做快速侧链压缩，并严格跳过口播片段不损人声。
 5. **过马路 / 低速回头自动粗剪 (`detect_crossings.py`)**
    - 结合 FIT 低速区间与 4fps 画面中心抖动检测，生成缩略图拼图人工复核后，用 FFmpeg 无损裁剪拼接。
-6. **Gemini 字幕与干净成品导出 (`burn_subtitles.py` & `subtitles-gemini.md`)**
-   - 提取 16kHz 单声道 MP3 上传大模型低成本转 `.srt`，并在项目根目录一键产出 **无字幕版 MP4**、**独立 `.srt` 字幕** 与 **零依赖 Pillow+FFmpeg 硬字幕压制版 MP4**。
+6. **Gemini 字幕与自适应硬字幕压制 (`burn_subtitles.py` & `subtitles-gemini.md`)**
+   - 提取 16kHz 单声道 MP3 上传大模型低成本转 `.srt`，并在项目根目录产出 **无字幕版 MP4**、**独立 `.srt`** 与 **像素宽度感知自动换行（横竖屏通用，自动避让底部 UI）硬字幕压制版 MP4**。
 7. **CC0 免费可商用 BGM 无缝循环与混音 (`make_bgm_loop.py`)**
    - 多首曲目响度统一（`loudnorm`）+ 交叉淡入淡出合成母带循环，口播段低音量垫底，视频与字幕全流无损拷贝（`-c:v copy`）。
-8. **16:9 + 4:3 双比例封面图生成 (`make_cover.py`)**
-   - 同时输出适配横屏（`1920×1080`）与信息流/小红书/B站多端（`1440×1080`）的干净纪录片风格封面图。
+8. **16:9 / 4:3 / 9:16 三比例封面图生成 (`make_cover.py`)**
+   - 一键输出适配横屏（`1920×1080`）、信息流（`1440×1080`）与手机竖屏（`1080×1920`）的干净纪录片风格封面图。
 
 ---
 
@@ -61,10 +73,10 @@
 
 ```text
 <ActivityProject>/
-├── 01_raw/                  # 原始相机 MP4 + .fit 数据文件
+├── 01_raw/                  # 原始相机/手机 MP4/MOV + .fit 数据文件
 ├── 02_assets/               # BGM 曲库/循环母带、单独浮层、模型记录、清单 JSON
 ├── 封面_xxx_16x9.jpg        # 16:9 横屏封面 (1920x1080)
-├── 封面_xxx_4x3.jpg         # 4:3 封面 (1440x1080)
+├── 封面_xxx_4x3.jpg         # 4:3 封面 (1440x1080) —— 或竖屏项目输出 封面_xxx_9x16.jpg (1080x1920)
 ├── xxx_无字幕版.mp4         # 干净无字幕成片
 ├── xxx_硬字幕压制版.mp4     # 烧录硬字幕成片
 └── xxx.srt                  # 独立外部 SRT 字幕

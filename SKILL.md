@@ -12,13 +12,25 @@ description: >-
 
 # Sports Vlog Editor (`sports-vlog-editor`)
 
-Turn raw action-camera MP4 clips + a `.fit` activity file into an organized, platform-ready sports vlog folder with smooth 25fps telemetry HUDs, clean audio, external/soft/burned-in subtitles, copyright-free BGM, and 16:9 + 4:3 cover images.
+Turn raw phone or action-camera MP4/MOV clips (landscape 16:9 or vertical 9:16) + a `.fit` activity file into an organized, platform-ready sports vlog folder with smooth multi-fps telemetry HUDs, clean audio, external/burned-in subtitles, copyright-free BGM, and matching cover images.
 
 ## Prerequisites
 
 - `ffmpeg` and `ffprobe` on `PATH`
 - `uv` (runs Python scripts cleanly via `uv run --with pillow --with fitparse` without polluting system Python)
-- Optional (for Stage 5 subtitles / custom AI BGM): `gemini-api` CLI configured with an API key (see [references/subtitles-gemini.md](./references/subtitles-gemini.md))
+- Optional (for Stage 6 subtitles / custom AI BGM): `gemini-api` CLI configured with an API key (see [references/subtitles-gemini.md](./references/subtitles-gemini.md))
+
+---
+
+## Required & Optional User Inputs (用户输入清单)
+
+| Type | Input | Notes & Requirements |
+| :--- | :--- | :--- |
+| **Required** | **Video Clips (`.mp4` / `.mov`)** | Supports **smartphone vertical 9:16** (auto-handles `rotation=90` metadata) and **action-camera 16:9** at any native FPS (`25 / 30 / 60 fps`). Keep original timestamped filenames (e.g. `VID_20261213_163105.mp4`) or original `creation_time` metadata so clips align accurately to the FIT timeline. *(Avoid forwarding originals via chat apps that strip timestamps.)* |
+| **Required** | **Activity Telemetry File (`.fit`)** | Exported from Garmin / COROS / Stryd. Automatically reads available fields: Distance, Pace, Heart Rate, **Cadence (`Spm`)**, Power, Wind %, Elevation, Slope, Temp, Humidity, and GPS loop. |
+| **Optional** | **Vlog Title & Cover Frame** | If omitted, derive a clean cover title from the activity date/distance and select the clearest scenery/runner frame automatically. |
+| **Optional** | **Spoken Intro Hook Clip** | Specify an out-camera clip to promote to the opening with a firefly GPS overlay; if omitted on vertical edits, generate a 3.5s dark-slate firefly route intro card (`--intro-firefly-card 3.5`). |
+| **Optional** | **Audio / Subtitle / BGM Preferences** | Whether to enable de-sniff (`--desniff`), transcribe `.srt` + burn hard subtitles, and mix looped CC0 BGM. |
 
 ---
 
@@ -30,8 +42,9 @@ Keep raw inputs and intermediate assets tucked inside `01_raw/` and `02_assets/`
 <ActivityProject>/
 ├── 01_raw/                              # Original camera MP4 clips & raw .fit file (never modified)
 ├── 02_assets/                           # BGM loops, standalone HUD overlays, logs, manifests
-├── 封面_<Title>_16x9.jpg                # 16:9 (1920x1080) cover image at root
-├── 封面_<Title>_4x3.jpg                 # 4:3 (1440x1080) cover image at root
+├── 封面_<Title>_16x9.jpg                # 16:9 cover image (landscape projects)
+├── 封面_<Title>_4x3.jpg                 # 4:3 cover image (landscape projects)
+├── 封面_<Title>_9x16.jpg                # 9:16 vertical cover image (portrait phone projects)
 ├── <Title>_无字幕版.mp4                 # Clean no-subtitle master at root
 ├── <Title>_硬字幕压制版.mp4             # Burned-in hard-subbed MP4 at root
 └── <Title>.srt                          # Standalone external subtitle at root
@@ -55,8 +68,9 @@ uv run --with pillow --with fitparse python3 scripts/inspect_session.py \
 ```
 
 Review `02_assets/session_manifest.json` with the user:
+- Inspect auto-detected `orientation` (`landscape` vs `portrait`), native `fps` (`25 / 30 / 60`), and available sensors (`Power/Wind` vs `Cadence`).
+- **Smart FIT truncation**: `--auto-truncate` only trims trailing FIT records when the post-clip segment looks like an inactive cool-down stroll (`avg_speed < 1.8 m/s` after `50%+` progress). Mid-run highlight clips automatically preserve the full route on the minimap and intro card.
 - Confirm clip order (optionally move an out-camera closing talk clip to `intro` as a hook).
-- Confirm whether trailing FIT data after the last clip ends should be truncated (`truncate_end_utc`).
 
 ---
 
@@ -65,37 +79,48 @@ Review `02_assets/session_manifest.json` with the user:
 Always test **1–2 single PNG frames** with [render_hud.py](./scripts/render_hud.py) before rendering full clips:
 
 ```bash
-# Preview opening firefly GPS trajectory + flat 25fps km counter
+# Landscape 16:9 previews (25fps)
 uv run --with pillow --with fitparse python3 scripts/render_hud.py \
-  --fit ./01_raw/activity.fit --mode firefly --duration 28.0 \
+  --fit ./01_raw/activity.fit --orientation landscape --mode firefly --duration 28.0 \
   --test-sec 16.0 --bg-png ./02_assets/intro_sample.png --test-png ./02_assets/preview_firefly.png
 
-# Preview watermark-safe 25fps dual-strip HUD
 uv run --with pillow --with fitparse python3 scripts/render_hud.py \
-  --fit ./01_raw/activity.fit --mode hud --start-utc 2026-01-01T04:00:00Z --duration 60 \
+  --fit ./01_raw/activity.fit --orientation landscape --mode hud --start-utc 2026-01-01T04:00:00Z --duration 60 \
   --test-sec 15.0 --bg-png ./02_assets/body_sample.png --test-png ./02_assets/preview_hud.png
+
+# Portrait 9:16 phone previews (e.g. 30fps, top HUD avoiding center runner & bottom buttons)
+uv run --with pillow --with fitparse python3 scripts/render_hud.py \
+  --fit ./01_raw/activity.fit --orientation portrait --mode hud --fps 30 \
+  --start-utc 2026-01-01T08:31:05Z --duration 60 --test-sec 15.0 \
+  --bg-png ./02_assets/portrait_sample.png --test-png ./02_assets/preview_portrait_hud.png
 ```
 
 HUD rules:
-- **25fps sub-second interpolation**: Distance ticks fluidly at `.01 km`, while Pace / Power / HR / Wind / Altitude ease-out smoothly within 0.45s.
-- **Watermark safety**: Left (`0..420`) and Right (`1560..1920`) strips start at `y=190`, leaving top-right watermarks and bottom subtitles clear.
-- **Transparent firefly intro**: Pure alpha compositing at screen `(1240, 220)` with a clean flat centered `XX.XX km` readout (no translucent box).
+- **Sub-second multi-fps interpolation**: Runs natively at `25 / 30 / 60 fps` — Distance ticks fluidly at `.01 km`, while Pace / Heart Rate / Cadence / Power / Wind / Altitude ease-out smoothly within 0.45s.
+- **Orientation-aware watermark safety**:
+  - *Landscape (`1920×1080`)*: Left (`0..420`) and Right (`1560..1920`) strips start at `y=190`.
+  - *Portrait (`1080×1920`)*: Compact top dual-column overlay (`1080×720` at `(0, 120)`) keeps the center runner/scenery and bottom platform UI completely clear.
+- **Sensor graceful fallback**: Shows Power + Wind % when Stryd metrics exist, or **Cadence (`Spm`, `cadence × 2`)** cleanly when using Garmin/COROS watch-only FIT files.
 
 ---
 
 ### Stage 3 — Render & Assemble Rough Cut (with Optional De-Sniff)
 
-Run [build_vlog.py](./scripts/build_vlog.py) to render the spoken intro (with firefly GPS, **never de-sniffed**), optional 2.5s fade transition card (`--title-card "正片开始"`), and running POV body clips (with 25fps HUD + optional 3-band sidechain `--desniff`):
+Run [build_vlog.py](./scripts/build_vlog.py) (auto-reads `orientation` and `fps` from `session_manifest.json`, handles `rotation=90` portrait footage automatically):
 
 ```bash
+# Landscape vlog with spoken intro + title card + de-sniff
 uv run --with pillow --with fitparse python3 scripts/build_vlog.py \
   --manifest ./02_assets/session_manifest.json \
-  --intro-clip ./01_raw/intro.mp4 \
-  --intro-duration 28.0 \
-  --title-card "正片开始" \
-  --desniff \
-  --workers 2 \
+  --intro-clip ./01_raw/intro.mp4 --intro-duration 28.0 \
+  --title-card "正片开始" --desniff --workers 2 \
   --out ./02_assets/rough_cut_hud.mp4
+
+# Portrait phone vlog with 3.5s standalone firefly route intro card (clean original audio)
+uv run --with pillow --with fitparse python3 scripts/build_vlog.py \
+  --manifest ./02_assets/session_manifest.json \
+  --intro-firefly-card 3.5 --workers 2 \
+  --out ./02_assets/rough_cut_portrait.mp4
 ```
 
 Read [references/audio-desniff.md](./references/audio-desniff.md) for tuning guidance.
@@ -158,17 +183,20 @@ uv run --with pillow --with fitparse python3 scripts/burn_subtitles.py \
 
 ---
 
-### Stage 7 — Generate Both 16:9 & 4:3 Clean Cover Images
+### Stage 7 — Generate Matching Cover Images (`16:9` / `4:3` / `9:16`)
 
-Extract a clean scenery/landmark frame (avoid awkward portrait expressions unless requested), visually inspect it, and render **both 16:9 (`1920×1080`) and 4:3 (`1440×1080`)** covers directly at the project root using [make_cover.py](./scripts/make_cover.py):
+Extract a clean scenery/runner frame (avoid awkward portrait expressions unless requested), visually inspect it, and render matching covers directly at the project root using [make_cover.py](./scripts/make_cover.py):
 
 ```bash
+# Landscape project: generate both 16:9 (1920x1080) and 4:3 (1440x1080)
 uv run --with pillow --with fitparse python3 scripts/make_cover.py \
-  --fit ./01_raw/activity.fit \
-  --bg ./02_assets/scenery.png \
-  --title "你的运动Vlog标题" \
-  --aspect both \
-  --out ./封面_活动标题.jpg
+  --fit ./01_raw/activity.fit --bg ./02_assets/scenery.png \
+  --title "你的运动Vlog标题" --aspect both --out ./封面_活动标题.jpg
+
+# Vertical phone project: generate 9:16 (1080x1920)
+uv run --with pillow --with fitparse python3 scripts/make_cover.py \
+  --fit ./01_raw/activity.fit --bg ./02_assets/portrait_scenery.png \
+  --title "你的竖屏跑步Vlog标题" --aspect 9:16 --out ./封面_活动标题_9x16.jpg
 ```
 
 ---
@@ -176,6 +204,6 @@ uv run --with pillow --with fitparse python3 scripts/make_cover.py \
 ## Verification Checklist Before Delivery
 
 - [ ] Raw files and intermediates are cleanly tucked into `01_raw/` and `02_assets/`, with covers and final deliverables at the project root.
-- [ ] Root contains both `_16x9.jpg` (`1920×1080`) and `_4x3.jpg` (`1440×1080`), both visually verified.
-- [ ] Root contains `<Title>_无字幕版.mp4`, `<Title>_硬字幕压制版.mp4`, and `<Title>.srt`, all verified with `ffprobe` and 1 burned-in subtitle frame check.
+- [ ] Root contains matching cover image(s) (`_16x9.jpg` / `_4x3.jpg` or `_9x16.jpg`), visually verified.
+- [ ] Root contains `<Title>_无字幕版.mp4`, `<Title>_硬字幕压制版.mp4`, and `<Title>.srt`, all verified with `ffprobe` (matching native fps & upright orientation) and 1 burned-in subtitle frame check.
 - [ ] `ffmpeg -af volumedetect` confirms `max_volume < 0 dB` (zero clipping).

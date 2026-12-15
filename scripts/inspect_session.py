@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Inspect and time-align a .fit activity file with action-camera MP4 clips.
-Generates a JSON session manifest containing clip start timestamps, durations,
-overlap intervals with FIT records, sensor availability, and aggregate activity stats.
+Inspect and time-align a .fit activity file with camera MP4/MOV clips (landscape or portrait).
+Probes display orientation (handling rotation=90 metadata), native FPS, FIT sensors,
+and smartly truncates trailing FIT strolls only when post-clip data looks inactive.
 """
 
 import argparse
@@ -21,11 +21,20 @@ from render_hud import load_fit_records, parse_iso_utc  # noqa: E402
 NAME_TS_RE = re.compile(r"(\d{8})_(\d{6})")
 
 
+def parse_fps(rate_str):
+    if not rate_str or rate_str == "0/0":
+        return 25.0
+    if "/" in rate_str:
+        num, den = rate_str.split("/")
+        return round(float(num) / max(1.0, float(den)), 3)
+    return round(float(rate_str), 3)
+
+
 def probe_clip(path):
     cmd = [
         "ffprobe", "-v", "error",
         "-show_entries", "format=duration:format_tags=creation_time",
-        "-show_entries", "stream=width,height,r_frame_rate,codec_type",
+        "-show_entries", "stream=width,height,r_frame_rate,avg_frame_rate,codec_type:stream_tags=rotate:stream_side_data=rotation",
         "-of", "json", path,
     ]
     data = json.loads(subprocess.check_output(cmd).decode("utf-8"))
@@ -33,17 +42,39 @@ def probe_clip(path):
     dur = float(fmt.get("duration") or 0.0)
     creation_time = (fmt.get("tags") or {}).get("creation_time")
     v_stream = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), {})
+
+    raw_w = int(v_stream.get("width") or 1920)
+    raw_h = int(v_stream.get("height") or 1080)
+    rot = 0
+    if (v_stream.get("tags") or {}).get("rotate") is not None:
+        rot = int(round(float(v_stream["tags"]["rotate"])))
+    for sd in v_stream.get("side_data_list") or []:
+        if "rotation" in sd:
+            rot = int(round(float(sd["rotation"])))
+            break
+
+    if abs(rot) % 180 == 90:
+        disp_w, disp_h = raw_h, raw_w
+    else:
+        disp_w, disp_h = raw_w, raw_h
+
+    orientation = "portrait" if disp_h > disp_w else "landscape"
+    fps = parse_fps(v_stream.get("r_frame_rate") or v_stream.get("avg_frame_rate"))
     return {
         "duration": dur,
         "creation_time": creation_time,
-        "width": v_stream.get("width"),
-        "height": v_stream.get("height"),
-        "r_frame_rate": v_stream.get("r_frame_rate"),
+        "width": raw_w,
+        "height": raw_h,
+        "display_width": disp_w,
+        "display_height": disp_h,
+        "rotation": rot,
+        "orientation": orientation,
+        "fps": fps,
     }
 
 
 def infer_start_utc(filename, creation_time, tz_offset):
-    """Prefer VID_YYYYMMDD_HHMMSS filename timestamp (accurate clip start); fallback to MP4 creation_time."""
+    """Prefer VID_YYYYMMDD_HHMMSS filename timestamp (accurate clip start); fallback to MP4/MOV creation_time."""
     m = NAME_TS_RE.search(os.path.basename(filename))
     local_tz = datetime.timezone(datetime.timedelta(hours=tz_offset))
     if m:
@@ -66,6 +97,7 @@ def compute_stats(sec_table, caps):
 
     hrs = [r["hr"] for r in sec_table if r["hr"] > 0]
     pwrs = [r["power"] for r in sec_table if r["power"] > 10]
+    cads = [r["cad"] for r in sec_table if r["cad"] > 0]
     temps = [r["temp"] for r in sec_table if r["temp"] is not None]
     hums = [r["hum"] for r in sec_table if r["hum"] is not None]
 
@@ -74,6 +106,7 @@ def compute_stats(sec_table, caps):
         "avg_pace": avg_pace,
         "avg_hr": int(round(sum(hrs) / len(hrs))) if hrs else None,
         "avg_power": int(round(sum(pwrs) / len(pwrs))) if pwrs else None,
+        "avg_cadence_spm": int(round(sum(cads) / len(cads))) if cads else None,
         "avg_temp_c": int(round(sum(temps) / len(temps))) if temps else None,
         "avg_humidity_pct": int(round(sum(hums) / len(hums))) if hums else None,
         "sensors": {k: bool(v) for k, v in caps.items() if k.startswith("has_")},
@@ -81,14 +114,14 @@ def compute_stats(sec_table, caps):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Align .fit telemetry with MP4 clips and generate session manifest")
+    parser = argparse.ArgumentParser(description="Align .fit telemetry with camera MP4/MOV clips and generate session manifest")
     parser.add_argument("--fit", required=True, help="Path to .fit activity file")
     group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--clips-dir", help="Directory containing camera MP4 clips")
-    group.add_argument("--clips", nargs="+", help="Explicit list of MP4 clip paths")
+    group.add_argument("--clips-dir", help="Directory containing camera MP4/MOV clips")
+    group.add_argument("--clips", nargs="+", help="Explicit list of MP4/MOV clip paths")
     parser.add_argument("--tz-offset", type=float, default=8.0, help="Camera filename local timezone UTC offset (default: 8)")
     parser.add_argument("--truncate-end-utc", help="Explicit ISO UTC cutoff for trailing FIT data")
-    parser.add_argument("--auto-truncate", action="store_true", help="Truncate FIT at end of latest running clip")
+    parser.add_argument("--auto-truncate", action="store_true", help="Truncate trailing post-run stroll after final clip when inactive")
     parser.add_argument("--out", help="Optional output JSON manifest path")
     args = parser.parse_args()
 
@@ -96,15 +129,14 @@ def main():
         clip_paths = sorted(
             os.path.join(args.clips_dir, f)
             for f in os.listdir(args.clips_dir)
-            if f.lower().endswith(".mp4") and not f.startswith("_") and not f.startswith("00_")
+            if f.lower().endswith((".mp4", ".mov")) and not f.startswith("_") and not f.startswith("00_")
         )
     else:
         clip_paths = [os.path.abspath(p) for p in args.clips]
 
     if not clip_paths:
-        raise RuntimeError("No MP4 clips found.")
+        raise RuntimeError("No MP4/MOV clips found.")
 
-    # Load full FIT first to know raw FIT start/end
     full_table, fit_t0, fit_t1, full_caps = load_fit_records(args.fit)
     fit_end_dt = datetime.datetime.fromtimestamp(fit_t1, tz=datetime.timezone.utc)
 
@@ -126,21 +158,33 @@ def main():
             "ts_source": ts_src,
             "width": meta["width"],
             "height": meta["height"],
-            "fps": meta["r_frame_rate"],
+            "display_width": meta["display_width"],
+            "display_height": meta["display_height"],
+            "rotation": meta["rotation"],
+            "orientation": meta["orientation"],
+            "fps": meta["fps"],
             "_start_ts": start_utc.timestamp(),
             "_end_ts": end_utc.timestamp(),
         })
 
     if not clips_info:
-        raise RuntimeError("No MP4 clips with valid timestamps found.")
+        raise RuntimeError("No clips with valid timestamps found.")
 
     clips_info.sort(key=lambda c: c["_start_ts"])
 
     truncate_utc = parse_iso_utc(args.truncate_end_utc)
     if truncate_utc is None and args.auto_truncate:
         latest_end = max(c["_end_ts"] for c in clips_info)
+        fit_span = max(1.0, fit_t1 - fit_t0)
+        prog_frac = (latest_end - fit_t0) / fit_span
         if latest_end < fit_t1 - 5:
-            truncate_utc = datetime.datetime.fromtimestamp(latest_end, tz=datetime.timezone.utc)
+            after_recs = [r for r in full_table if r["ts_sec"] > latest_end]
+            avg_spd_after = (sum(r["speed"] for r in after_recs) / len(after_recs)) if after_recs else 0.0
+            if prog_frac >= 0.70 or (prog_frac >= 0.50 and avg_spd_after < 1.8):
+                truncate_utc = datetime.datetime.fromtimestamp(latest_end, tz=datetime.timezone.utc)
+                print(f"[Auto-Truncate] Trimming trailing FIT activity after {truncate_utc.isoformat()} (coverage={prog_frac * 100:.0f}%, after avg speed={avg_spd_after:.2f} m/s)")
+            else:
+                print(f"[Auto-Truncate] Keeping full FIT route — clips end at {prog_frac * 100:.0f}% (after avg speed={avg_spd_after:.2f} m/s) and appear to be mid-run highlights.")
 
     if truncate_utc is not None:
         sec_table, t0, t1, caps = load_fit_records(args.fit, end_utc=truncate_utc)
@@ -149,26 +193,33 @@ def main():
 
     stats = compute_stats(sec_table, caps)
     local_tz = datetime.timezone(datetime.timedelta(hours=args.tz_offset))
+    portrait_cnt = sum(1 for c in clips_info if c["orientation"] == "portrait")
+    overall_orientation = "portrait" if portrait_cnt * 2 >= len(clips_info) else "landscape"
+    fps_vals = sorted(set(c["fps"] for c in clips_info))
+    overall_fps = fps_vals[0] if len(fps_vals) == 1 else max(set(c["fps"] for c in clips_info), key=lambda v: sum(1 for c in clips_info if c["fps"] == v))
 
-    print(f"FIT Start : {datetime.datetime.fromtimestamp(t0, tz=local_tz).isoformat()}")
-    print(f"FIT End   : {datetime.datetime.fromtimestamp(t1, tz=local_tz).isoformat()} (raw FIT end: {fit_end_dt.astimezone(local_tz).isoformat()})")
-    print(f"Stats     : {stats['distance_km']:.2f} km | pace {stats['avg_pace']} | HR {stats['avg_hr']} | Power {stats['avg_power']}W | Temp {stats['avg_temp_c']}C")
-    print("-" * 88)
+    print(f"Orientation : {overall_orientation} | Target FPS: {overall_fps}")
+    print(f"FIT Start   : {datetime.datetime.fromtimestamp(t0, tz=local_tz).isoformat()}")
+    print(f"FIT End     : {datetime.datetime.fromtimestamp(t1, tz=local_tz).isoformat()} (raw FIT end: {fit_end_dt.astimezone(local_tz).isoformat()})")
+    print(f"Stats       : {stats['distance_km']:.2f} km | pace {stats['avg_pace']} | HR {stats['avg_hr']} | Cadence {stats['avg_cadence_spm']} spm | Power {stats['avg_power']}W | Temp {stats['avg_temp_c']}C")
+    print("-" * 100)
     for idx, c in enumerate(clips_info, 1):
         in_fit = c["_start_ts"] <= t1 and c["_end_ts"] >= t0
         role = "running" if in_fit else "post_or_out_of_fit"
         c["suggested_role"] = role
         s_local = datetime.datetime.fromtimestamp(c["_start_ts"], tz=local_tz).strftime("%H:%M:%S")
         e_local = datetime.datetime.fromtimestamp(c["_end_ts"], tz=local_tz).strftime("%H:%M:%S")
-        print(f"[{idx:02d}] {c['name']:30s} | {s_local}..{e_local} | {c['duration']:7.2f}s | {c['width']}x{c['height']} | {role}")
+        print(f"[{idx:02d}] {c['name']:28s} | {s_local}..{e_local} | {c['duration']:7.2f}s | {c['display_width']}x{c['display_height']} ({c['orientation']}, {c['fps']}fps) | {role}")
         c.pop("_start_ts", None)
         c.pop("_end_ts", None)
 
     manifest = {
         "fit_path": os.path.abspath(args.fit),
         "tz_offset": args.tz_offset,
+        "orientation": overall_orientation,
+        "fps": overall_fps,
         "fit_start_utc": datetime.datetime.fromtimestamp(t0, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "truncate_end_utc": datetime.datetime.fromtimestamp(t1, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "truncate_end_utc": datetime.datetime.fromtimestamp(t1, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if truncate_utc is not None else None,
         "stats": stats,
         "clips": clips_info,
     }

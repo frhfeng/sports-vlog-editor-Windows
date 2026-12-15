@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Batch-render and assemble a running vlog from a session_manifest.json:
-  1. Optional spoken intro clip with 25fps firefly GPS overlay (clean voice, no de-sniff)
+Batch-render and assemble a sports vlog (16:9 landscape or 9:16 portrait) from session_manifest.json:
+  1. Optional spoken intro clip with firefly GPS overlay OR standalone dark-slate firefly intro card
   2. Optional 2.5s fade transition title card
-  3. POV running body clips with 25fps dual-strip HUD overlay + optional 3-band sidechain de-sniff
+  3. POV running body clips with smooth multi-fps HUD overlay + optional 3-band sidechain de-sniff
   4. Lossless concatenation into final rough cut MP4
 """
 
@@ -16,14 +16,6 @@ import sys
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 RENDER_HUD = os.path.join(SCRIPT_DIR, "render_hud.py")
-
-HUD_OVER_FILTER = (
-    "[1:v]split=2[h1][h2];"
-    "[h1]crop=420:860:0:0[hl];"
-    "[h2]crop=360:860:420:0[hr];"
-    "[0:v][hl]overlay=0:190:shortest=1[tmp];"
-    "[tmp][hr]overlay=1560:190:shortest=1,format=yuv420p[v]"
-)
 
 DESNIFF_AUDIO_FILTER = (
     "[0:a]asplit=3[a_low][a_hi][a_det];"
@@ -51,22 +43,56 @@ def enc_args(encoder, bitrate):
     return ["-c:v", "libx264", "-preset", "medium", "-b:v", bitrate]
 
 
-def render_intro(fit_path, truncate_utc, tz_offset, clip, duration, out_path, encoder, bitrate, fps):
-    dur = duration if duration is not None else clip["duration"]
-    fade_st = max(0.0, dur - 0.3)
+def render_firefly_card_intro(fit_path, truncate_utc, tz_offset, orientation, duration, out_path, encoder, bitrate, fps):
+    W, H = ("1080", "1920") if orientation == "portrait" else ("1920", "1080")
+    mode = "firefly" if orientation == "portrait" else "title_card"
     cmd_hud = [
         "uv", "run", "--with", "pillow", "--with", "fitparse", "python3", RENDER_HUD,
-        "--fit", fit_path, "--mode", "firefly", "--duration", str(dur), "--fps", str(fps), "--tz-offset", str(tz_offset),
+        "--fit", fit_path, "--orientation", orientation, "--mode", mode,
+        "--duration", str(duration), "--fps", str(fps), "--tz-offset", str(tz_offset),
     ]
     if truncate_utc:
         cmd_hud += ["--truncate-end-utc", truncate_utc]
 
-    fc = f"[0:v][1:v]overlay=1240:220:shortest=1,format=yuv420p[v];[0:a]afade=t=out:st={fade_st:.3f}:d=0.3[a]"
+    cmd_ff = [
+        "ffmpeg", "-y", "-loglevel", "warning",
+        "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{H}", "-r", f"{fps:g}", "-i", "pipe:0",
+        "-f", "lavfi", "-t", str(duration), "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
+        "-vf", "format=yuv420p", "-map", "0:v", "-map", "1:a",
+        *enc_args(encoder, bitrate), "-r", f"{fps:g}",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-shortest", out_path,
+    ]
+    p1 = subprocess.Popen(cmd_hud, stdout=subprocess.PIPE)
+    p2 = subprocess.Popen(cmd_ff, stdin=p1.stdout)
+    p1.stdout.close()
+    if p2.wait() != 0 or p1.wait() != 0:
+        raise RuntimeError("Failed rendering standalone firefly intro card")
+
+
+def render_intro(fit_path, truncate_utc, tz_offset, orientation, clip, duration, out_path, encoder, bitrate, fps):
+    dur = duration if duration is not None else clip["duration"]
+    fade_st = max(0.0, dur - 0.3)
+    cmd_hud = [
+        "uv", "run", "--with", "pillow", "--with", "fitparse", "python3", RENDER_HUD,
+        "--fit", fit_path, "--orientation", orientation, "--mode", "firefly",
+        "--duration", str(dur), "--fps", str(fps), "--tz-offset", str(tz_offset),
+    ]
+    if truncate_utc:
+        cmd_hud += ["--truncate-end-utc", truncate_utc]
+
+    if orientation == "portrait":
+        hud_size = "1080x1920"
+        bg_scale = "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1"
+        fc = f"[0:v]{bg_scale}[bg];[bg][1:v]overlay=0:0:shortest=1,format=yuv420p[v];[0:a]afade=t=out:st={fade_st:.3f}:d=0.3[a]"
+    else:
+        hud_size = "640x520"
+        fc = f"[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1[bg];[bg][1:v]overlay=1240:220:shortest=1,format=yuv420p[v];[0:a]afade=t=out:st={fade_st:.3f}:d=0.3[a]"
+
     cmd_ff = [
         "ffmpeg", "-y", "-loglevel", "warning", "-t", str(dur), "-i", clip["path"],
-        "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "640x520", "-r", str(fps), "-i", "pipe:0",
+        "-f", "rawvideo", "-pix_fmt", "rgba", "-s", hud_size, "-r", f"{fps:g}", "-i", "pipe:0",
         "-filter_complex", fc, "-map", "[v]", "-map", "[a]",
-        *enc_args(encoder, bitrate), "-r", str(fps),
+        *enc_args(encoder, bitrate), "-r", f"{fps:g}",
         "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-t", str(dur), out_path,
     ]
     p1 = subprocess.Popen(cmd_hud, stdout=subprocess.PIPE)
@@ -76,10 +102,11 @@ def render_intro(fit_path, truncate_utc, tz_offset, clip, duration, out_path, en
         raise RuntimeError(f"Failed rendering intro {clip['name']}")
 
 
-def render_title_card(fit_path, truncate_utc, title_text, out_path, encoder, bitrate, fps, duration=2.5):
+def render_title_card(fit_path, truncate_utc, orientation, title_text, out_path, encoder, bitrate, fps, duration=2.5):
+    W, H = ("1080", "1920") if orientation == "portrait" else ("1920", "1080")
     cmd_tc = [
         "uv", "run", "--with", "pillow", "--with", "fitparse", "python3", RENDER_HUD,
-        "--fit", fit_path, "--mode", "title_card", "--title-text", title_text,
+        "--fit", fit_path, "--orientation", orientation, "--mode", "title_card", "--title-text", title_text,
         "--duration", str(duration), "--fps", str(fps),
     ]
     if truncate_utc:
@@ -87,10 +114,10 @@ def render_title_card(fit_path, truncate_utc, title_text, out_path, encoder, bit
 
     cmd_ff = [
         "ffmpeg", "-y", "-loglevel", "warning",
-        "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "1920x1080", "-r", str(fps), "-i", "pipe:0",
+        "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{H}", "-r", f"{fps:g}", "-i", "pipe:0",
         "-f", "lavfi", "-t", str(duration), "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
         "-vf", "format=yuv420p", "-map", "0:v", "-map", "1:a",
-        *enc_args(encoder, bitrate), "-r", str(fps),
+        *enc_args(encoder, bitrate), "-r", f"{fps:g}",
         "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-shortest", out_path,
     ]
     p1 = subprocess.Popen(cmd_tc, stdout=subprocess.PIPE)
@@ -100,27 +127,45 @@ def render_title_card(fit_path, truncate_utc, title_text, out_path, encoder, bit
         raise RuntimeError("Failed rendering title card")
 
 
-def render_body_clip(fit_path, truncate_utc, tz_offset, clip, out_path, desniff, encoder, bitrate, fps):
+def render_body_clip(fit_path, truncate_utc, tz_offset, orientation, clip, out_path, desniff, encoder, bitrate, fps):
     cmd_hud = [
         "uv", "run", "--with", "pillow", "--with", "fitparse", "python3", RENDER_HUD,
-        "--fit", fit_path, "--mode", "hud", "--start-utc", clip["start_utc"],
+        "--fit", fit_path, "--orientation", orientation, "--mode", "hud", "--start-utc", clip["start_utc"],
         "--duration", str(clip["duration"]), "--fps", str(fps), "--tz-offset", str(tz_offset),
     ]
     if truncate_utc:
         cmd_hud += ["--truncate-end-utc", truncate_utc]
 
+    if orientation == "portrait":
+        hud_size = "1080x720"
+        v_chain = (
+            "[0:v]scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1[bg];"
+            "[bg][1:v]overlay=0:120:shortest=1,format=yuv420p[v]"
+        )
+    else:
+        hud_size = "780x860"
+        v_chain = (
+            "[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1[bg];"
+            "[1:v]split=2[h1][h2];"
+            "[h1]crop=420:860:0:0[hl];"
+            "[h2]crop=360:860:420:0[hr];"
+            "[bg][hl]overlay=0:190:shortest=1[tmp];"
+            "[tmp][hr]overlay=1560:190:shortest=1,format=yuv420p[v]"
+        )
+
     if desniff:
-        fc = f"{HUD_OVER_FILTER};{DESNIFF_AUDIO_FILTER}"
+        fc = f"{v_chain};{DESNIFF_AUDIO_FILTER}"
         map_a = "[a]"
     else:
-        fc = HUD_OVER_FILTER
-        map_a = "0:a"
+        fade_out_st = max(0.0, float(clip["duration"]) - 0.3)
+        fc = f"{v_chain};[0:a]afade=t=in:st=0:d=0.25,afade=t=out:st={fade_out_st:.3f}:d=0.3[a]"
+        map_a = "[a]"
 
     cmd_ff = [
         "ffmpeg", "-y", "-loglevel", "warning", "-i", clip["path"],
-        "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "780x860", "-r", str(fps), "-i", "pipe:0",
+        "-f", "rawvideo", "-pix_fmt", "rgba", "-s", hud_size, "-r", f"{fps:g}", "-i", "pipe:0",
         "-filter_complex", fc, "-map", "[v]", "-map", map_a,
-        *enc_args(encoder, bitrate), "-r", str(fps),
+        *enc_args(encoder, bitrate), "-r", f"{fps:g}",
         "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", out_path,
     ]
     p1 = subprocess.Popen(cmd_hud, stdout=subprocess.PIPE)
@@ -132,16 +177,18 @@ def render_body_clip(fit_path, truncate_utc, tz_offset, clip, out_path, desniff,
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Batch-render 25fps HUD vlog and assemble rough cut")
+    parser = argparse.ArgumentParser(description="Batch-render landscape or portrait sports HUD vlog and assemble rough cut")
     parser.add_argument("--manifest", required=True, help="Path to session_manifest.json from inspect_session.py")
     parser.add_argument("--out", required=True, help="Output rough-cut MP4 path")
+    parser.add_argument("--orientation", choices=["auto", "landscape", "portrait"], default="auto")
+    parser.add_argument("--fps", type=float, default=0.0, help="Target FPS (0 = auto from manifest)")
     parser.add_argument("--intro-clip", help="Optional clip filename or path to move to start with firefly GPS intro")
     parser.add_argument("--intro-duration", type=float, help="Optional trim duration (seconds) for intro clip")
+    parser.add_argument("--intro-firefly-card", type=float, default=0.0, help="Seconds for standalone dark-slate firefly route intro card")
     parser.add_argument("--title-card", help="Optional 2.5s transition title text between intro and body")
     parser.add_argument("--desniff", action="store_true", help="Apply 3-band sidechain de-sniff to running body clips")
-    parser.add_argument("--bitrate", default="20M", help="Target video bitrate (default: 20M)")
+    parser.add_argument("--bitrate", default="", help="Target video bitrate (default: 20M landscape, 16M portrait)")
     parser.add_argument("--encoder", choices=["auto", "h264_videotoolbox", "libx264"], default="auto")
-    parser.add_argument("--fps", type=int, default=25)
     parser.add_argument("--workers", type=int, default=2, help="Parallel render workers for body clips (default: 2)")
     parser.add_argument("--keep-temps", action="store_true", help="Keep intermediate segment MP4s")
     args = parser.parse_args()
@@ -152,6 +199,9 @@ def main():
     fit_path = manifest["fit_path"]
     truncate_utc = manifest.get("truncate_end_utc")
     tz_offset = manifest.get("tz_offset", 8.0)
+    orientation = manifest.get("orientation", "landscape") if args.orientation == "auto" else args.orientation
+    fps = float(args.fps) if args.fps > 0 else float(manifest.get("fps", 25.0))
+    bitrate = args.bitrate or ("16M" if orientation == "portrait" else "20M")
     encoder = detect_encoder(args.encoder)
 
     out_abs = os.path.abspath(args.out)
@@ -174,15 +224,21 @@ def main():
 
     if intro_obj is not None:
         intro_seg = os.path.join(work_dir, "_rve_00_intro.mp4")
-        print(f"[Intro] Rendering firefly overlay on {intro_obj['name']} (clean voice)...")
-        render_intro(fit_path, truncate_utc, tz_offset, intro_obj, args.intro_duration, intro_seg, encoder, args.bitrate, args.fps)
+        print(f"[Intro] Rendering {orientation} firefly overlay on {intro_obj['name']} (clean voice, {fps:g}fps)...")
+        render_intro(fit_path, truncate_utc, tz_offset, orientation, intro_obj, args.intro_duration, intro_seg, encoder, bitrate, fps)
         ordered_segments.append(intro_seg)
         temp_files.append(intro_seg)
+    elif args.intro_firefly_card > 0:
+        card_seg = os.path.join(work_dir, "_rve_00_firefly_card.mp4")
+        print(f"[Intro] Rendering {args.intro_firefly_card:.1f}s standalone {orientation} firefly route card ({fps:g}fps)...")
+        render_firefly_card_intro(fit_path, truncate_utc, tz_offset, orientation, args.intro_firefly_card, card_seg, encoder, bitrate, fps)
+        ordered_segments.append(card_seg)
+        temp_files.append(card_seg)
 
     if args.title_card:
         tc_seg = os.path.join(work_dir, "_rve_01_title_card.mp4")
-        print(f"[Card] Rendering 2.5s title card '{args.title_card}'...")
-        render_title_card(fit_path, truncate_utc, args.title_card, tc_seg, encoder, args.bitrate, args.fps)
+        print(f"[Card] Rendering 2.5s {orientation} title card '{args.title_card}'...")
+        render_title_card(fit_path, truncate_utc, orientation, args.title_card, tc_seg, encoder, bitrate, fps)
         ordered_segments.append(tc_seg)
         temp_files.append(tc_seg)
 
@@ -192,8 +248,8 @@ def main():
         for idx, c in enumerate(body_clips):
             seg_path = os.path.join(work_dir, f"_rve_seg_{idx + 1:02d}_{c['name']}")
             temp_files.append(seg_path)
-            print(f"[Body {idx + 1}/{len(body_clips)}] Queueing {c['name']} ({c['duration']:.1f}s, desniff={args.desniff})...")
-            fut = pool.submit(render_body_clip, fit_path, truncate_utc, tz_offset, c, seg_path, args.desniff, encoder, args.bitrate, args.fps)
+            print(f"[Body {idx + 1}/{len(body_clips)}] Queueing {c['name']} ({c['duration']:.1f}s, {orientation}, {fps:g}fps, desniff={args.desniff})...")
+            fut = pool.submit(render_body_clip, fit_path, truncate_utc, tz_offset, orientation, c, seg_path, args.desniff, encoder, bitrate, fps)
             futs[fut] = (idx, seg_path, c["name"])
         for fut in as_completed(futs):
             idx, seg_path, name = futs[fut]
