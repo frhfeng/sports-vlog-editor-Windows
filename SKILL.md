@@ -97,6 +97,7 @@ uv run --with pillow --with fitparse python3 scripts/render_hud.py \
 
 HUD rules:
 - **Sub-second multi-fps interpolation**: Runs natively at `25 / 30 / 60 fps` — Distance ticks fluidly at `.01 km`, while Pace / Heart Rate / Cadence / Power / Wind / Altitude ease-out smoothly within 0.45s.
+- **HDR preservation with SDR fallback**: Automatically detects iPhone 10-bit HLG HDR (`arib-std-b67`); preserves 10-bit `hevc Main 10` (`hvc1` + `bt2020nc`) when supported (`--hdr-mode auto`), or gracefully converts to SDR BT.709 on systems without 10-bit HEVC (or pass `--hdr-mode sdr`). Also safely selects primary stereo audio (`0:a:0`) so secondary `apple_apac` spatial tracks never break FFmpeg.
 - **Orientation-aware watermark safety**:
   - *Landscape (`1920×1080`)*: Left (`0..420`) and Right (`1560..1920`) strips start at `y=190`.
   - *Portrait (`1080×1920`)*: Compact top dual-column overlay (`1080×720` at `(0, 120)`) keeps the center runner/scenery and bottom platform UI completely clear.

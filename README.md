@@ -46,8 +46,9 @@
 
 ## 核心能力 / Features
 
-1. **横屏 16:9 & 手机竖屏 9:16 全兼容 + 规范目录 (`01_raw / 02_assets` + 根目录直出成品)**
+1. **横屏 16:9 / 手机竖屏 9:16 全兼容 + HLG HDR 无损保留 (`01_raw / 02_assets` + 根目录直出成品)**
    - 自动识别手机竖拍 `rotation=90` 与横竖屏分辨率，并匹配原生帧率（`25 / 30 / 60 fps`）。
+   - 自动保留 iPhone 10-bit HLG HDR 色彩空间（`hevc Main 10` + `bt2020nc`），遇到不支持 10-bit HEVC 的设备（如部分 Windows 环境）或传 `--hdr-mode sdr` 时自动降级转 SDR BT.709，并自动筛选主立体声音轨（跳过 `apple_apac`）。
    - 原始素材与中间资产收纳进 `01_raw/` 与 `02_assets/`，**封面图与最终无字幕版 / 硬字幕版 / `.srt` 直接放在项目根目录**，方便一键上传。
 2. **时间戳对齐、传感器适配与智能轨迹截断 (`inspect_session.py`)**
    - 自动解析 `VID_YYYYMMDD_HHMMSS_*` 或 MP4/MOV `creation_time`，按时间线匹配多段视频与 `.fit` 轨迹。

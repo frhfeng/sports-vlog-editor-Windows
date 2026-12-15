@@ -372,15 +372,121 @@ def render_firefly_frames(sec_table, lat_ref_cos, duration=28.0, fps=25.0, bg_im
             yield out_box
 
 
+LANCZOS = getattr(Image, "Resampling", Image).LANCZOS
+
+
+class SupersampledMinimap:
+    """Renders GPS routes at 3x resolution and caches a LANCZOS-downsampled 1x layer."""
+
+    def __init__(
+        self,
+        width,
+        height,
+        pts_map,
+        bg_fill,
+        bg_width,
+        fg_fill,
+        fg_width,
+        shadow_fill=(0, 0, 0, 110),
+        shadow_width=None,
+        scale=3,
+    ):
+        self.size = (width, height)
+        self.scale = scale
+        self.pts_1x = pts_map
+        self.pts_hi = [(x * scale, y * scale) for x, y in pts_map]
+        self.fg_fill = fg_fill
+        self.fg_width_1x = fg_width
+        self.fg_w_hi = max(1, int(round(fg_width * scale)))
+
+        self.buf_hi = Image.new("RGBA", (width * scale, height * scale), (0, 0, 0, 0))
+        self.draw_hi = ImageDraw.Draw(self.buf_hi)
+
+        sh_w_hi = max(1, int(round((shadow_width if shadow_width is not None else bg_width + 2.0) * scale)))
+        bg_w_hi = max(1, int(round(bg_width * scale)))
+        self.draw_hi.line(
+            [(x + scale, y + scale) for x, y in self.pts_hi],
+            fill=shadow_fill,
+            width=sh_w_hi,
+            joint="curve",
+        )
+        self.draw_hi.line(self.pts_hi, fill=bg_fill, width=bg_w_hi, joint="curve")
+        self.last_idx = 0
+        self.buf_1x = self.buf_hi.resize(self.size, LANCZOS)
+
+    def advance_to(self, idx):
+        """Draw newly traversed segments up to `idx` onto the 3x buffer and refresh 1x cache."""
+        if idx > self.last_idx:
+            self.draw_hi.line(
+                self.pts_hi[self.last_idx : idx + 1],
+                fill=self.fg_fill,
+                width=self.fg_w_hi,
+                joint="curve",
+            )
+            self.last_idx = idx
+            self.buf_1x = self.buf_hi.resize(self.size, LANCZOS)
+
+
+def composite_live_marker_3x(
+    frame,
+    prev_xy,
+    cur_xy,
+    angle,
+    fg_fill=(255, 255, 255, 240),
+    stroke_width=4.5,
+    halo_fill=(88, 232, 182, 200),
+    halo_r=17,
+    arrow_len=10,
+    arrow_wing=8,
+    arrow_tail=3,
+    scale=3,
+):
+    """Composite a 3x supersampled live track tip, halo, and directional arrow onto `frame`."""
+    px0, py0 = prev_xy
+    px, py = cur_xy
+    pad = int(math.ceil(max(halo_r, arrow_len) + stroke_width + 6))
+    x0 = max(0, int(math.floor(min(px0, px))) - pad)
+    y0 = max(0, int(math.floor(min(py0, py))) - pad)
+    x1 = min(frame.width, int(math.ceil(max(px0, px))) + pad)
+    y1 = min(frame.height, int(math.ceil(max(py0, py))) + pad)
+    pw, ph = x1 - x0, y1 - y0
+    if pw <= 0 or ph <= 0:
+        return
+
+    patch = Image.new("RGBA", (pw * scale, ph * scale), (0, 0, 0, 0))
+    pd = ImageDraw.Draw(patch)
+
+    hx0, hy0 = (px0 - x0) * scale, (py0 - y0) * scale
+    hx, hy = (px - x0) * scale, (py - y0) * scale
+    if abs(px - px0) > 0.01 or abs(py - py0) > 0.01:
+        pd.line([(hx0, hy0), (hx, hy)], fill=fg_fill, width=max(1, int(round(stroke_width * scale))))
+
+    hr = halo_r * scale
+    pd.ellipse((hx - hr, hy - hr, hx + hr, hy + hr), fill=halo_fill)
+
+    tip = (hx + math.cos(angle) * arrow_len * scale, hy + math.sin(angle) * arrow_len * scale)
+    lw = (hx + math.cos(angle + 2.4) * arrow_wing * scale, hy + math.sin(angle + 2.4) * arrow_wing * scale)
+    rw = (hx + math.cos(angle - 2.4) * arrow_wing * scale, hy + math.sin(angle - 2.4) * arrow_wing * scale)
+    tail = (hx - math.cos(angle) * arrow_tail * scale, hy - math.sin(angle) * arrow_tail * scale)
+    pd.polygon([tip, lw, tail, rw], fill=(255, 255, 255, 255))
+
+    frame.alpha_composite(patch.resize((pw, ph), LANCZOS), (x0, y0))
+
+
 def render_portrait_firefly_card(sec_table, caps, duration=3.5, fps=30.0):
     """Yield 1080x1920 RGBA frames: dark-slate animated cyan-green firefly full-route intro card."""
     W, H = 1080, 1920
+    S = 2
+    RX0, RY0, RX1, RY1 = 100, 380, 980, 1220
+    RW, RH = RX1 - RX0, RY1 - RY0
     pts = project_points(sec_table, (140, 420, 940, 1180), caps["lat_ref_cos"])
+    pts_box_hi = [((x - RX0) * S, (y - RY0) * S) for x, y in pts]
     n_pts = len(pts)
 
     base = Image.new("RGBA", (W, H), (8, 12, 20, 255))
-    bd = ImageDraw.Draw(base)
-    bd.line(pts, fill=(140, 165, 170, 95), width=6, joint="curve")
+    base_hi = Image.new("RGBA", (RW * S, RH * S), (0, 0, 0, 0))
+    ImageDraw.Draw(base_hi).line(pts_box_hi, fill=(140, 165, 170, 95), width=6 * S, joint="curve")
+    base.alpha_composite(base_hi.resize((RW, RH), LANCZOS), (RX0, RY0))
 
     f_num = load_font(94)
     f_unit = load_font(46)
@@ -424,9 +530,14 @@ def render_portrait_firefly_card(sec_table, caps, duration=3.5, fps=30.0):
         d = ImageDraw.Draw(frame)
 
         if i0 >= 1:
-            trav = pts[: i0 + 1] + [(hx, hy)]
-            d.line(trav, fill=(34, 227, 212, 95), width=16, joint="curve")
-            d.line(trav, fill=(88, 240, 198, 245), width=6, joint="curve")
+            hx_hi, hy_hi = (hx - RX0) * S, (hy - RY0) * S
+            trav_hi = pts_box_hi[: i0 + 1] + [(hx_hi, hy_hi)]
+            glow_hi = Image.new("RGBA", (RW * S, RH * S), (0, 0, 0, 0))
+            gd = ImageDraw.Draw(glow_hi)
+            gd.line(trav_hi, fill=(34, 227, 212, 95), width=16 * S, joint="curve")
+            gd.line(trav_hi, fill=(88, 240, 198, 245), width=6 * S, joint="curve")
+            frame.alpha_composite(glow_hi.resize((RW, RH), LANCZOS), (RX0, RY0))
+            d = ImageDraw.Draw(frame)
 
         frame.alpha_composite(sprite, (int(hx - sr), int(hy - sr)))
 
@@ -483,24 +594,28 @@ def render_hud_strips_landscape(sec_table, t0, start_utc, duration_sec, caps, tz
     f_env_lbl = load_font(19)
     f_ts = load_font(22)
 
-    map_buf = Image.new("RGBA", (RIGHT_W, 300), (0, 0, 0, 0))
-    mb_draw = ImageDraw.Draw(map_buf)
-    mb_draw.line([(x + 1, y + 1) for x, y in pts_map], fill=(0, 0, 0, 100), width=9, joint="curve")
-    mb_draw.line(pts_map, fill=(175, 185, 190, 160), width=7, joint="curve")
+    minimap = SupersampledMinimap(
+        RIGHT_W,
+        300,
+        pts_map,
+        bg_fill=(175, 185, 190, 160),
+        bg_width=4.5,
+        fg_fill=(255, 255, 255, 240),
+        fg_width=4.5,
+        shadow_fill=(0, 0, 0, 100),
+        shadow_width=6.5,
+        scale=3,
+    )
 
     start_sec = int(start_utc.timestamp())
     start_idx = max(0, min(len(sec_table) - 1, start_sec - t0))
-    if start_idx >= 1:
-        mb_draw.line(pts_map[: start_idx + 1], fill=(255, 255, 255, 240), width=7, joint="curve")
-    last_drawn_idx = start_idx
+    minimap.advance_to(start_idx)
 
     total_frames = int(math.ceil(duration_sec * fps)) + 1
     if single_sec is not None:
         target_fi = int(round(single_sec * fps))
         t_idx = max(0, min(len(sec_table) - 1, start_sec + int(single_sec) - t0))
-        if t_idx > last_drawn_idx:
-            mb_draw.line(pts_map[last_drawn_idx : t_idx + 1], fill=(255, 255, 255, 240), width=7, joint="curve")
-            last_drawn_idx = t_idx
+        minimap.advance_to(t_idx)
         frame_iter = [target_fi]
     else:
         frame_iter = range(total_frames)
@@ -520,12 +635,10 @@ def render_hud_strips_landscape(sec_table, t0, start_utc, duration_sec, caps, tz
         idx1 = min(len(sec_table) - 1, idx0 + 1)
         r0, r1 = sec_table[idx0], sec_table[idx1]
 
-        if idx0 > last_drawn_idx:
-            mb_draw.line(pts_map[last_drawn_idx : idx0 + 1], fill=(255, 255, 255, 240), width=7, joint="curve")
-            last_drawn_idx = idx0
+        minimap.advance_to(idx0)
 
         frame = Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0))
-        frame.alpha_composite(map_buf, (LEFT_W, MAP_BUF_Y))
+        frame.alpha_composite(minimap.buf_1x, (LEFT_W, MAP_BUF_Y))
         d = ImageDraw.Draw(frame)
 
         px = pts_map[idx0][0] * (1.0 - u) + pts_map[idx1][0] * u + LEFT_W
@@ -534,13 +647,20 @@ def render_hud_strips_landscape(sec_table, t0, start_utc, duration_sec, caps, tz
 
         px0_c = pts_map[idx0][0] + LEFT_W
         py0_c = pts_map[idx0][1] + MAP_BUF_Y
-        d.line([(px0_c, py0_c), (px, py)], fill=(255, 255, 255, 240), width=7)
-        d.ellipse((px - 17, py - 17, px + 17, py + 17), fill=(88, 232, 182, 200))
-        tip = (px + math.cos(ang) * 10, py + math.sin(ang) * 10)
-        lw = (px + math.cos(ang + 2.4) * 8, py + math.sin(ang + 2.4) * 8)
-        rw = (px + math.cos(ang - 2.4) * 8, py + math.sin(ang - 2.4) * 8)
-        tail = (px - math.cos(ang) * 3, py - math.sin(ang) * 3)
-        d.polygon([tip, lw, tail, rw], fill=(255, 255, 255, 255))
+        composite_live_marker_3x(
+            frame,
+            (px0_c, py0_c),
+            (px, py),
+            ang,
+            fg_fill=(255, 255, 255, 240),
+            stroke_width=4.5,
+            halo_fill=(88, 232, 182, 200),
+            halo_r=17,
+            arrow_len=10,
+            arrow_wing=8,
+            arrow_tail=3,
+            scale=3,
+        )
 
         # --- LEFT STRIP ---
         y_slot = 265
@@ -655,24 +775,28 @@ def render_hud_overlay_portrait(sec_table, t0, start_utc, duration_sec, caps, tz
     f_tr_lbl = load_font(19)
     f_ts = load_font(21)
 
-    map_buf = Image.new("RGBA", (MAP_W, MAP_H), (0, 0, 0, 0))
-    mb_draw = ImageDraw.Draw(map_buf)
-    mb_draw.line([(x + 1, y + 1) for x, y in pts_map], fill=(0, 0, 0, 115), width=8, joint="curve")
-    mb_draw.line(pts_map, fill=(220, 232, 236, 175), width=5, joint="curve")
+    minimap = SupersampledMinimap(
+        MAP_W,
+        MAP_H,
+        pts_map,
+        bg_fill=(220, 232, 236, 175),
+        bg_width=4.0,
+        fg_fill=(255, 255, 255, 240),
+        fg_width=4.0,
+        shadow_fill=(0, 0, 0, 115),
+        shadow_width=6.0,
+        scale=3,
+    )
 
     start_sec = int(start_utc.timestamp())
     start_idx = max(0, min(len(sec_table) - 1, start_sec - t0))
-    if start_idx >= 1:
-        mb_draw.line(pts_map[: start_idx + 1], fill=(255, 255, 255, 240), width=5, joint="curve")
-    last_drawn_idx = start_idx
+    minimap.advance_to(start_idx)
 
     total_frames = int(math.ceil(duration_sec * fps)) + 1
     if single_sec is not None:
         target_fi = int(round(single_sec * fps))
         t_idx = max(0, min(len(sec_table) - 1, start_sec + int(single_sec) - t0))
-        if t_idx > last_drawn_idx:
-            mb_draw.line(pts_map[last_drawn_idx : t_idx + 1], fill=(255, 255, 255, 240), width=5, joint="curve")
-            last_drawn_idx = t_idx
+        minimap.advance_to(t_idx)
         frame_iter = [target_fi]
     else:
         frame_iter = range(total_frames)
@@ -689,12 +813,10 @@ def render_hud_overlay_portrait(sec_table, t0, start_utc, duration_sec, caps, tz
         idx1 = min(len(sec_table) - 1, idx0 + 1)
         r0, r1 = sec_table[idx0], sec_table[idx1]
 
-        if idx0 > last_drawn_idx:
-            mb_draw.line(pts_map[last_drawn_idx : idx0 + 1], fill=(255, 255, 255, 240), width=5, joint="curve")
-            last_drawn_idx = idx0
+        minimap.advance_to(idx0)
 
         frame = Image.new("RGBA", (OW, OH), (0, 0, 0, 0))
-        frame.alpha_composite(map_buf, (MAP_X0, MAP_Y0))
+        frame.alpha_composite(minimap.buf_1x, (MAP_X0, MAP_Y0))
         d = ImageDraw.Draw(frame)
 
         px = pts_map[idx0][0] * (1.0 - u) + pts_map[idx1][0] * u + MAP_X0
@@ -703,13 +825,20 @@ def render_hud_overlay_portrait(sec_table, t0, start_utc, duration_sec, caps, tz
 
         px0_c = pts_map[idx0][0] + MAP_X0
         py0_c = pts_map[idx0][1] + MAP_Y0
-        d.line([(px0_c, py0_c), (px, py)], fill=(255, 255, 255, 240), width=5)
-        d.ellipse((px - 15, py - 15, px + 15, py + 15), fill=(88, 232, 182, 215))
-        tip = (px + math.cos(ang) * 9, py + math.sin(ang) * 9)
-        lw = (px + math.cos(ang + 2.4) * 7, py + math.sin(ang + 2.4) * 7)
-        rw = (px + math.cos(ang - 2.4) * 7, py + math.sin(ang - 2.4) * 7)
-        tail = (px - math.cos(ang) * 3, py - math.sin(ang) * 3)
-        d.polygon([tip, lw, tail, rw], fill=(255, 255, 255, 255))
+        composite_live_marker_3x(
+            frame,
+            (px0_c, py0_c),
+            (px, py),
+            ang,
+            fg_fill=(255, 255, 255, 240),
+            stroke_width=4.0,
+            halo_fill=(88, 232, 182, 215),
+            halo_r=15,
+            arrow_len=9,
+            arrow_wing=7,
+            arrow_tail=3,
+            scale=3,
+        )
 
         # --- LEFT COLUMN ---
         lx = 52

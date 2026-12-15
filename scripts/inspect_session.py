@@ -34,7 +34,7 @@ def probe_clip(path):
     cmd = [
         "ffprobe", "-v", "error",
         "-show_entries", "format=duration:format_tags=creation_time",
-        "-show_entries", "stream=width,height,r_frame_rate,avg_frame_rate,codec_type:stream_tags=rotate:stream_side_data=rotation",
+        "-show_entries", "stream=width,height,r_frame_rate,avg_frame_rate,codec_type,pix_fmt,color_transfer,color_space,color_primaries:stream_tags=rotate:stream_side_data=rotation",
         "-of", "json", path,
     ]
     data = json.loads(subprocess.check_output(cmd).decode("utf-8"))
@@ -60,6 +60,8 @@ def probe_clip(path):
 
     orientation = "portrait" if disp_h > disp_w else "landscape"
     fps = parse_fps(v_stream.get("r_frame_rate") or v_stream.get("avg_frame_rate"))
+    trc = (v_stream.get("color_transfer") or "").lower()
+    hdr = "hlg" if trc == "arib-std-b67" else ("pq" if trc == "smpte2084" else "sdr")
     return {
         "duration": dur,
         "creation_time": creation_time,
@@ -70,6 +72,9 @@ def probe_clip(path):
         "rotation": rot,
         "orientation": orientation,
         "fps": fps,
+        "hdr": hdr,
+        "color_transfer": trc or "bt709",
+        "pix_fmt": v_stream.get("pix_fmt") or "yuv420p",
     }
 
 
@@ -163,6 +168,8 @@ def main():
             "rotation": meta["rotation"],
             "orientation": meta["orientation"],
             "fps": meta["fps"],
+            "hdr": meta["hdr"],
+            "color_transfer": meta["color_transfer"],
             "_start_ts": start_utc.timestamp(),
             "_end_ts": end_utc.timestamp(),
         })
@@ -177,14 +184,15 @@ def main():
         latest_end = max(c["_end_ts"] for c in clips_info)
         fit_span = max(1.0, fit_t1 - fit_t0)
         prog_frac = (latest_end - fit_t0) / fit_span
+        recorded_ratio = sum(c["duration"] for c in clips_info) / fit_span
         if latest_end < fit_t1 - 5:
             after_recs = [r for r in full_table if r["ts_sec"] > latest_end]
             avg_spd_after = (sum(r["speed"] for r in after_recs) / len(after_recs)) if after_recs else 0.0
-            if prog_frac >= 0.70 or (prog_frac >= 0.50 and avg_spd_after < 1.8):
+            if recorded_ratio >= 0.15 and (prog_frac >= 0.70 or (prog_frac >= 0.50 and avg_spd_after < 1.8)):
                 truncate_utc = datetime.datetime.fromtimestamp(latest_end, tz=datetime.timezone.utc)
-                print(f"[Auto-Truncate] Trimming trailing FIT activity after {truncate_utc.isoformat()} (coverage={prog_frac * 100:.0f}%, after avg speed={avg_spd_after:.2f} m/s)")
+                print(f"[Auto-Truncate] Trimming trailing FIT activity after {truncate_utc.isoformat()} (recorded={recorded_ratio * 100:.0f}%, coverage={prog_frac * 100:.0f}%, after avg speed={avg_spd_after:.2f} m/s)")
             else:
-                print(f"[Auto-Truncate] Keeping full FIT route — clips end at {prog_frac * 100:.0f}% (after avg speed={avg_spd_after:.2f} m/s) and appear to be mid-run highlights.")
+                print(f"[Auto-Truncate] Keeping full FIT route — clips cover {recorded_ratio * 100:.1f}% of session (end at {prog_frac * 100:.0f}%, after avg speed={avg_spd_after:.2f} m/s).")
 
     if truncate_utc is not None:
         sec_table, t0, t1, caps = load_fit_records(args.fit, end_utc=truncate_utc)
@@ -197,8 +205,10 @@ def main():
     overall_orientation = "portrait" if portrait_cnt * 2 >= len(clips_info) else "landscape"
     fps_vals = sorted(set(c["fps"] for c in clips_info))
     overall_fps = fps_vals[0] if len(fps_vals) == 1 else max(set(c["fps"] for c in clips_info), key=lambda v: sum(1 for c in clips_info if c["fps"] == v))
+    hdr_types = [c["hdr"] for c in clips_info]
+    overall_hdr = "hlg" if "hlg" in hdr_types else ("pq" if "pq" in hdr_types else "sdr")
 
-    print(f"Orientation : {overall_orientation} | Target FPS: {overall_fps}")
+    print(f"Orientation : {overall_orientation} | Target FPS: {overall_fps} | Color: {overall_hdr.upper()}")
     print(f"FIT Start   : {datetime.datetime.fromtimestamp(t0, tz=local_tz).isoformat()}")
     print(f"FIT End     : {datetime.datetime.fromtimestamp(t1, tz=local_tz).isoformat()} (raw FIT end: {fit_end_dt.astimezone(local_tz).isoformat()})")
     print(f"Stats       : {stats['distance_km']:.2f} km | pace {stats['avg_pace']} | HR {stats['avg_hr']} | Cadence {stats['avg_cadence_spm']} spm | Power {stats['avg_power']}W | Temp {stats['avg_temp_c']}C")
@@ -209,7 +219,7 @@ def main():
         c["suggested_role"] = role
         s_local = datetime.datetime.fromtimestamp(c["_start_ts"], tz=local_tz).strftime("%H:%M:%S")
         e_local = datetime.datetime.fromtimestamp(c["_end_ts"], tz=local_tz).strftime("%H:%M:%S")
-        print(f"[{idx:02d}] {c['name']:28s} | {s_local}..{e_local} | {c['duration']:7.2f}s | {c['display_width']}x{c['display_height']} ({c['orientation']}, {c['fps']}fps) | {role}")
+        print(f"[{idx:02d}] {c['name']:28s} | {s_local}..{e_local} | {c['duration']:7.2f}s | {c['display_width']}x{c['display_height']} ({c['orientation']}, {c['fps']}fps, {c['hdr'].upper()}) | {role}")
         c.pop("_start_ts", None)
         c.pop("_end_ts", None)
 
@@ -218,6 +228,7 @@ def main():
         "tz_offset": args.tz_offset,
         "orientation": overall_orientation,
         "fps": overall_fps,
+        "hdr": overall_hdr,
         "fit_start_utc": datetime.datetime.fromtimestamp(t0, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "truncate_end_utc": datetime.datetime.fromtimestamp(t1, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if truncate_utc is not None else None,
         "stats": stats,

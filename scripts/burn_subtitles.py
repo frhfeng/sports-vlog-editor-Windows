@@ -55,7 +55,7 @@ def probe_video(video_path):
     out = subprocess.check_output([
         "ffprobe", "-v", "error",
         "-show_entries", "format=duration",
-        "-show_entries", "stream=codec_type,width,height,r_frame_rate",
+        "-show_entries", "stream=codec_type,width,height,r_frame_rate,color_transfer",
         "-of", "json", video_path,
     ]).decode("utf-8")
     data = json.loads(out)
@@ -64,7 +64,8 @@ def probe_video(video_path):
     w, h = int(vs["width"]), int(vs["height"])
     num, den = vs["r_frame_rate"].split("/")
     fps = float(num) / float(den)
-    return w, h, fps, dur
+    trc = (vs.get("color_transfer") or "").lower()
+    return w, h, fps, dur, trc
 
 
 def wrap_line_by_width(draw, text, font, max_px):
@@ -139,11 +140,29 @@ def detect_encoder(choice):
     return "libx264"
 
 
+def detect_hevc_10bit_encoder():
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.check_output(["ffmpeg", "-hide_banner", "-h", "encoder=hevc_videotoolbox"], stderr=subprocess.DEVNULL).decode("utf-8", errors="ignore")
+            if "p010le" in out:
+                return "hevc_videotoolbox", "p010le"
+        except Exception:
+            pass
+    try:
+        out = subprocess.check_output(["ffmpeg", "-hide_banner", "-h", "encoder=libx265"], stderr=subprocess.DEVNULL).decode("utf-8", errors="ignore")
+        if "yuv420p10le" in out:
+            return "libx265", "yuv420p10le"
+    except Exception:
+        pass
+    return None, None
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Burn .srt subtitles cleanly into landscape or portrait MP4")
-    parser.add_argument("--video", required=True, help="Input MP4 path")
+    parser = argparse.ArgumentParser(description="Burn .srt subtitles cleanly into landscape or portrait MP4 (SDR or HLG)")
+    parser.add_argument("--video", required=True, help="Input MP4/MOV path")
     parser.add_argument("--srt", required=True, help="Input .srt path")
     parser.add_argument("--out", help="Output hardsub MP4 path")
+    parser.add_argument("--hdr-mode", choices=["auto", "preserve", "sdr"], default="auto", help="auto=preserve HLG if 10-bit HEVC available else SDR BT.709")
     parser.add_argument("--encoder", choices=["auto", "h264_videotoolbox", "libx264"], default="auto")
     parser.add_argument("--bitrate", default="20M", help="Target video bitrate (default: 20M)")
     parser.add_argument("--font-size", type=int, default=44, help="Subtitle font size relative to 1080p short edge (default: 44)")
@@ -152,7 +171,7 @@ def main():
     parser.add_argument("--test-sec", type=float, default=5.0, help="Timestamp (seconds) for --test-png preview")
     args = parser.parse_args()
 
-    w, h, fps, dur = probe_video(args.video)
+    w, h, fps, dur, trc = probe_video(args.video)
     cues = parse_srt(args.srt)
     if not cues:
         raise RuntimeError(f"No valid SRT cues parsed from {args.srt}")
@@ -176,9 +195,12 @@ def main():
     oy = max(0, h - bar_h - int(round(margin_1080 * scale)))
 
     if args.test_png:
+        vf_args = []
+        if trc in ("arib-std-b67", "smpte2084"):
+            vf_args = ["-vf", "colorspace=all=bt709:iall=bt2020:itrc=bt2020-10:fast=1"]
         png_bytes = subprocess.check_output([
             "ffmpeg", "-v", "error", "-ss", f"{args.test_sec:.3f}", "-i", args.video,
-            "-vframes", "1", "-f", "image2pipe", "-vcodec", "png", "-",
+            *vf_args, "-vframes", "1", "-f", "image2pipe", "-vcodec", "png", "-",
         ])
         bg = Image.open(io.BytesIO(png_bytes)).convert("RGBA")
         active = next((lines for s, e, lines in wrapped_cues if s <= args.test_sec <= e), None)
@@ -197,8 +219,29 @@ def main():
     blank_bytes = b"\x00" * (bar_w * bar_h * 4)
     cue_buffers = [render_cue_rgba(lines, bar_w, bar_h, font).tobytes() for _, _, lines in wrapped_cues]
 
-    encoder = detect_encoder(args.encoder)
-    enc_flags = ["-c:v", "h264_videotoolbox", "-b:v", args.bitrate] if encoder == "h264_videotoolbox" else ["-c:v", "libx264", "-preset", "medium", "-b:v", args.bitrate]
+    use_hlg = False
+    if trc == "arib-std-b67" and args.hdr_mode != "sdr":
+        hevc_enc, pix10 = detect_hevc_10bit_encoder()
+        if hevc_enc is not None:
+            use_hlg = True
+            enc_flags = (
+                ["-c:v", "hevc_videotoolbox", "-profile:v", "main10", "-tag:v", "hvc1", "-pix_fmt", pix10, "-b:v", args.bitrate]
+                if hevc_enc == "hevc_videotoolbox"
+                else ["-c:v", "libx265", "-profile:v", "main10", "-tag:v", "hvc1", "-pix_fmt", pix10, "-preset", "medium", "-b:v", args.bitrate]
+            )
+            color_flags = ["-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc", "-color_range", "tv"]
+            fc = f"[0:v][1:v]overlay={ox}:{oy}:format=yuv420p10:shortest=1[v]"
+        else:
+            print("[HDR] 10-bit HEVC unavailable; converting HLG -> SDR BT.709.", file=sys.stderr)
+
+    if not use_hlg:
+        encoder = detect_encoder(args.encoder)
+        enc_flags = ["-c:v", "h264_videotoolbox", "-b:v", args.bitrate] if encoder == "h264_videotoolbox" else ["-c:v", "libx264", "-preset", "medium", "-b:v", args.bitrate]
+        color_flags = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]
+        if trc in ("arib-std-b67", "smpte2084"):
+            fc = f"[0:v]colorspace=all=bt709:iall=bt2020:itrc=bt2020-10:fast=1[sdr];[sdr][1:v]overlay={ox}:{oy}:format=yuv420:shortest=1[v]"
+        else:
+            fc = f"[0:v][1:v]overlay={ox}:{oy}:format=yuv420:shortest=1[v]"
 
     out_abs = os.path.abspath(args.out)
     os.makedirs(os.path.dirname(out_abs), exist_ok=True)
@@ -207,9 +250,9 @@ def main():
         "ffmpeg", "-y", "-loglevel", "warning",
         "-i", args.video,
         "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{bar_w}x{bar_h}", "-r", f"{fps:.6g}", "-i", "pipe:0",
-        "-filter_complex", f"[0:v][1:v]overlay={ox}:{oy}:shortest=1,format=yuv420p[v]",
-        "-map", "[v]", "-map", "0:a",
-        *enc_flags, "-r", f"{fps:.6g}",
+        "-filter_complex", fc,
+        "-map", "[v]", "-map", "0:a:0",
+        *enc_flags, *color_flags, "-r", f"{fps:.6g}",
         "-c:a", "copy", "-movflags", "+faststart", out_abs,
     ]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
