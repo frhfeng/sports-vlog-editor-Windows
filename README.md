@@ -8,7 +8,7 @@
 
 ## 成品效果展示 / Showcase
 
-### 1. 25fps 平滑数据浮层 + 硬字幕效果（实拍演示）
+### 1. 横屏 25fps 平滑数据浮层 + 硬字幕效果（运动相机实拍）
 
 - **左侧**：实时跳动的公里数（`.01 km`）、配速、心率、功率、风阻百分比与本地时间戳；
 - **右侧**：平台水印安全避让后的海拔、坡度、Stryd 温湿度与实时 GPS 小地图指针；
@@ -23,7 +23,41 @@
 
 </details>
 
-### 2. 自动生成的双比例封面图（16:9 + 4:3）
+### 2. 横屏 60fps iPhone HLG 10-bit 色彩保留 + 3× 超采样高清小地图
+
+- **原生帧率与色彩空间**：直接保留手机 60fps 帧率与 10-bit HLG HDR（`hevc Main 10` / `bt2020nc` / `arib-std-b67`），同时支持自动或指定 `--hdr-mode sdr` 转换 BT.709；
+- **3× 超采样高清轨迹**：`LANCZOS` 3× 超采样渲染 GPS 小地图路径与实时方向箭头，绕圈密集轨迹依然平滑锐利；
+- **纯手表 FIT 适配**：无 Stryd 功率计时自动切换显示 **步频（Cadence Spm）**，保持版面信息均衡。
+
+![60fps HLG & 3x Minimap Demo](./assets/hlg_60fps_demo.gif)
+
+<details>
+<summary>点击查看 1080p 高清成片截图</summary>
+
+![1080p HLG HUD Preview](./assets/hlg_60fps_preview.jpg)
+
+</details>
+
+### 3. 手机 9:16 竖屏：萤火虫轨迹开场 + 顶部紧凑 HUD + 竖屏封面
+
+- **竖拍自动适配**：自动读取 `rotation=90` 手机竖拍方向，生成 3.5 秒独立暗底青绿萤火虫全程轨迹开场卡；
+- **顶部紧凑双栏浮层**：`1080×720` 顶部紧凑排版彻底避开中央跑步主体与底部平台文案/字幕区；
+- **竖屏封面**：同步生成适配抖音/小红书/视频号的 9:16 封面图。
+
+| 9:16 萤火虫开场 + 顶部 HUD 动图演示 | 9:16 竖屏封面（1080×1920） |
+| :---: | :---: |
+| <img src="./assets/portrait_demo.gif" width="320" alt="9:16 Portrait Firefly & HUD Demo"> | <img src="./assets/cover_9x16.jpg" width="320" alt="9:16 Portrait Cover"> |
+
+<details>
+<summary>点击查看 9:16 竖屏开场与实拍浮层高清截图</summary>
+
+| 独立 9:16 萤火虫轨迹开场卡 | 9:16 绿道实拍顶部 HUD 截图 |
+| :---: | :---: |
+| <img src="./assets/portrait_intro.jpg" width="320" alt="9:16 Firefly Route Intro"> | <img src="./assets/portrait_preview.jpg" width="320" alt="9:16 Portrait HUD Preview"> |
+
+</details>
+
+### 4. 自动生成的横屏 / 信息流封面图（16:9 + 4:3）
 
 根据 `.fit` 全程数据与实拍风景帧自动生成，含顶部平滑暗角、2× 抗锯齿青绿发光轨迹与实测遥测指标：
 
@@ -92,14 +126,15 @@ sports-vlog-editor/
 ├── SKILL.md                      # Agent Skill 核心工作流规范
 ├── README.md                     # 项目说明文档
 ├── LICENSE                       # MIT License
+├── assets/                       # README 展示动图、截图与三比例封面样例
 ├── scripts/
-│   ├── inspect_session.py        # 视频与 FIT 时间线对齐及统计
-│   ├── render_hud.py             # 25fps 双条带 HUD / 萤火虫开场 / 转场卡渲染
-│   ├── build_vlog.py             # 批量并行渲染、降吸鼻音与粗剪合成
+│   ├── inspect_session.py        # 视频与 FIT 时间线对齐、HDR 检测及智能截断
+│   ├── render_hud.py             # 多帧率 HUD（3x 超采样轨迹）/ 萤火虫开场渲染
+│   ├── build_vlog.py             # 批量并行渲染、HLG 保留 / SDR 回退与降吸鼻音合成
 │   ├── detect_crossings.py       # 过马路/回头片段检测与无损裁剪
 │   ├── make_bgm_loop.py          # CC0 BGM 响度均衡循环与无损混音
-│   ├── burn_subtitles.py         # 通用硬字幕压制（无需 libass/drawtext）
-│   └── make_cover.py             # 16:9 + 4:3 双比例封面图生成
+│   ├── burn_subtitles.py         # 通用硬字幕压制（横竖屏自适应换行，兼容 HLG/SDR）
+│   └── make_cover.py             # 16:9 / 4:3 / 9:16 三比例封面图生成
 └── references/
     ├── audio-desniff.md          # 三频段侧链降吸鼻音调参指南
     ├── subtitles-gemini.md       # Gemini CLI 长视频字幕提取与三版本封装指南
