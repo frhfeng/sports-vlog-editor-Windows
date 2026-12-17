@@ -1,0 +1,33 @@
+# Build output / binaries (do not commit)
+dist/
+build/
+*.exe
+*.msi
+*.dmg
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.idea/
+.vscode/
+
+# Local media / demo captures (may contain real people, GPS or activity data)
+preview/
+*.mp4
+*.mov
+*.fit
+*.jpg
+*.jpeg
+*.png
+!slv/assets/*.png
+!slv/assets/*.ico
+
+# WorkBuddy / local workspace internals (private notes, tokens, caches)
+.workbuddy/
+*.miora
+
+# Exported project data
+sports_vlog_*/
+project.json
+02_assets/
+01_raw/

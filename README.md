@@ -1,172 +1,118 @@
-# sports-vlog-editor
+# Sports Vlog Studio（Windows 桌面版）
 
-一个面向 **运动相机（Insta360 / GoPro / DJI Action）或手机拍摄（横屏 / 9:16 竖屏）+ Garmin / 高驰（COROS）/ Stryd `.fit` 文件** 的开源运动（跑步 / 骑行 / 徒步）Vlog 自动化剪辑 Agent Skill，兼容 Antigravity、Claude Code、Codex 等 AI 编程与创作助手。
+把运动相机 / 手机跑步视频 + Garmin / COROS / Stryd `.fit` 或 Garmin 账号活动，一键做成带平滑数据 HUD 的成片。
+基于 `sports-vlog-editor` 技能改写为 PySide6 桌面软件（源码在 `slv/`，已用 PyInstaller 打包）。
 
-> Turn phone or action-camera MP4/MOV clips (landscape 16:9 or vertical 9:16) and a Garmin / COROS / Stryd `.fit` activity file into an organized project folder with a smooth multi-fps HUD, firefly GPS intro, de-sniffed audio, CC0 BGM loop, 16:9 / 4:3 / 9:16 covers, and no-sub / hard-sub deliverables.
+## 运行
 
----
+双击 `dist/SportsVlogStudio/SportsVlogStudio.exe`（整目录一起拷贝，内含 ffmpeg/ffprobe，无需另装）。
 
-## 成品效果展示 / Showcase
+- 首次打开是欢迎页 → 「新建项目」选保存位置与标题；或「打开项目」选已有项目/素材文件夹。
+- 打开含 `01_raw/` 的文件夹时，会自动识别里面的 `.fit` 与 `.mp4/.mov` 并接管为项目（不需要 project.json）。
 
-### 1. 横屏 25fps 平滑数据浮层 + 硬字幕效果（运动相机实拍）
+## 三个页签
 
-- **左侧**：实时跳动的公里数（`.01 km`）、配速、心率、功率、风阻百分比与本地时间戳；
-- **右侧**：平台水印安全避让后的海拔、坡度、Stryd 温湿度与实时 GPS 小地图指针；
-- **底部**：Gemini 识别 + Pillow 硬件烧录居中硬字幕，清晰且不遮挡任意浮层。
+### ① 素材 / 导出
+- 项目标题（同时决定成片文件名与默认封面标题）、添加/移除/排序视频片段
+- 运动数据：`导入 .fit 文件` 或 `Garmin 账号…`
+- 渲染设置：画面方向（自动 / 竖屏 9:16 1080×1920 / 横屏 16:9 1920×1080）、开场轨迹卡（1–8s，默认 3.5s）、
+  原声音量（-6 ~ +15 dB，默认 +6 dB）、去鼻音/呼吸杂音（desniff，默认开）、码率（8/12/16/20 Mbps）
+- **不含背景音乐**（BGM 功能已按要求移除，只保留原声 + 开场卡静音）
+- 「生成成片」输出到项目根目录 `<标题>.mp4`，可取消、有进度条和帧数
 
-> 🎬 **完整成片观看（Bilibili）**：[西安城墙内圈跑步（BV1kpCDzrEd6）](https://www.bilibili.com/video/BV1kpCDzrEd6/) — 点击链接或下方动图跳转观看完整成片（含萤火虫轨迹开场、25fps 数据浮层、降吸鼻音、硬字幕与 CC0 BGM）。
+### ② 布局编辑
+所有 HUD 组件都是独立图层，**可自由拖动位置、缩放、显示/隐藏**：
+`距离 distance`、`配速 pace`、`心率 hr`、`功率/步频 power`、`海拔 elevation`、`坡度 slope`、`温度 temp`、
+`天气 weather`、`小地图 minimap`、`总距离进度条 totaldist`、`时间 timestamp`
 
-[![25fps HUD & Hardsub Demo](./assets/hud_demo.gif)](https://www.bilibili.com/video/BV1kpCDzrEd6/)
+操作：
+- 在左边列表勾选显示 / 单击选中；画布上左键拖动移动
+- 鼠标滚轮缩放所选组件（35%–250%），或拖「所选缩放」滑条
+- 方向键微调 1px，Shift+方向键 10px
+- 右键组件 → 恢复该组件默认位置/大小；「重置默认布局」恢复全部
+- 顶部选择预览片段与时间点，画布实时显示该帧视频 + 组件叠加效果
+- 每个画面方向（竖屏/横屏）各自保存一套布局，自动写入 `project.json`
 
-<details>
-<summary>点击查看 1080p 高清成片截图</summary>
+**天气组件**（Open-Meteo，免费、无需注册、无需 Key；也支持填写可选 API Key）
+- 内容：天气状况矢量图标 + 气温 + 天气描述（晴/多云/阴/雾/雨/雪/雷…）+ **城市名称** + 体感温度 + 湿度 + 风向箭头/风向/风力等级
+  （例如「18° 多云 · 上海 / 体感 17° · 湿度 60% / ↖ 东北风 2级 8km/h」）
+- 城市名：按轨迹中心坐标免费反向地理编码（BigDataCloud 中文优先，Photon 兜底；无 Key），结果随天气一起缓存；
+  城市、图标、气温、描述、体感、湿度、风都以同一时刻采样为准，刷新天气时同步更新
+- 数据粒度 15 分钟（`minutely_15`，无则降级小时）；按**拍摄绝对时间**取最近采样点，坐标取轨迹中心点（活动轨迹范围小）
+- 每 10 分钟自动刷新一次，也可点「刷新天气」；结果缓存在项目 `02_assets/weather/`
+- 超过 92 天的活动自动改用 Open-Meteo 历史存档（小时粒度）
 
-![1080p HUD Preview](./assets/hud_preview.jpg)
+**总距离进度条**
+- 起点固定显示 `0.00km`，终点固定显示总距离（如 `25.18km`）
+- 已跑部分以薄荷色填充；实时位置圆点随数据移动，圆点上方气泡同步显示当前实时距离（如 `22.01 km`）并跟随标记
+- 位置点始终留在进度条圆角内（起点/终点不越界），近端气泡自动贴边避让，文字带描边阴影 + 半透明底保证清晰
 
-</details>
+### ③ 封面
+- 左侧选片段、时间滑条或「◀ 上一帧 / 下一帧 ▶」逐帧挑帧
+- 缩放 1.00×–3.00×、水平 / 垂直位置（-1.00 ~ +1.00）自由构图；实时预览
+- 比例（9 种常见平台尺寸，各自有专门的构图排版）：
+  | 比例 | 像素 | 常见用途 |
+  |---|---|---|
+  | 9:16 | 1080×1920 | 抖音 / 快手 / 视频号竖屏 |
+  | 3:4 | 1080×1440 | 小红书 |
+  | 4:5 | 1080×1350 | Instagram |
+  | 1:1 | 1080×1080 | 方形 / 朋友圈九宫格 |
+  | 2:3 | 1080×1620 | 竖版海报 |
+  | 4:3 | 1440×1080 | 横图 / B站 |
+  | 3:2 | 1620×1080 | 摄影横图 |
+  | 16:9 | 1920×1080 | 横屏 / 视频号 / YouTube |
+  | 21:9 | 2520×1080 | 宽银幕 / 公众号首图 |
+- 标题可改；切换比例后预览自适应缩放，保存时按该比例原生分辨率输出
+- 「生成并保存封面」输出到项目根目录 `封面_<标题>_<比例>.jpg`（冒号换成 x，如 `封面_晨跑10K_3x4.jpg`）
 
-### 2. 横屏 60fps iPhone HLG 10-bit 色彩保留 + 3× 超采样高清小地图
+## Garmin 直连
+`素材 / 导出 → Garmin 账号…`：
+- 选择 中国区 (garmin.cn) 或 国际区 (garmin.com)，输入邮箱 + 密码登录（验证码通过弹窗输入）
+- 列出最近 20 条活动，选中一条 → 「下载所选活动的 FIT 并导入」→ 自动导入 FIT 并刷新天气
+- 登录会话（token）保存在 `%LOCALAPPDATA%/SportsVlogStudio/garmin_tokens_cn.json`（或 `_global.json`），下次可免密复用
+- 依赖社区库 `garminconnect`（已随包打入）
 
-- **原生帧率与色彩空间**：直接保留手机 60fps 帧率与 10-bit HLG HDR（`hevc Main 10` / `bt2020nc` / `arib-std-b67`），同时支持自动或指定 `--hdr-mode sdr` 转换 BT.709；
-- **3× 超采样高清轨迹**：`LANCZOS` 3× 超采样渲染 GPS 小地图路径与实时方向箭头，绕圈密集轨迹依然平滑锐利；
-- **纯手表 FIT 适配**：无 Stryd 功率计时自动切换显示 **步频（Cadence Spm）**，保持版面信息均衡。
-
-![60fps HLG & 3x Minimap Demo](./assets/hlg_60fps_demo.gif)
-
-<details>
-<summary>点击查看 1080p 高清成片截图</summary>
-
-![1080p HLG HUD Preview](./assets/hlg_60fps_preview.jpg)
-
-</details>
-
-### 3. 手机 9:16 竖屏：萤火虫轨迹开场 + 顶部紧凑 HUD + 竖屏封面
-
-- **竖拍自动适配**：自动读取 `rotation=90` 手机竖拍方向，生成 3.5 秒独立暗底青绿萤火虫全程轨迹开场卡；
-- **顶部紧凑双栏浮层**：`1080×720` 顶部紧凑排版彻底避开中央跑步主体与底部平台文案/字幕区；
-- **竖屏封面**：同步生成适配抖音/小红书/视频号的 9:16 封面图。
-
-| 9:16 萤火虫开场 + 顶部 HUD 动图演示 | 9:16 竖屏封面（1080×1920） |
-| :---: | :---: |
-| <img src="./assets/portrait_demo.gif" width="320" alt="9:16 Portrait Firefly & HUD Demo"> | <img src="./assets/cover_9x16.jpg" width="320" alt="9:16 Portrait Cover"> |
-
-<details>
-<summary>点击查看 9:16 竖屏开场与实拍浮层高清截图</summary>
-
-| 独立 9:16 萤火虫轨迹开场卡 | 9:16 绿道实拍顶部 HUD 截图 |
-| :---: | :---: |
-| <img src="./assets/portrait_intro.jpg" width="320" alt="9:16 Firefly Route Intro"> | <img src="./assets/portrait_preview.jpg" width="320" alt="9:16 Portrait HUD Preview"> |
-
-</details>
-
-### 4. 自动生成的横屏 / 信息流封面图（16:9 + 4:3）
-
-根据 `.fit` 全程数据与实拍风景帧自动生成，含顶部平滑暗角、2× 抗锯齿青绿发光轨迹与实测遥测指标：
-
-| 16:9 横屏封面（1920×1080） | 4:3 多端信息流封面（1440×1080） |
-| :---: | :---: |
-| [![16:9 Cover](./assets/cover_16x9.jpg)](https://www.bilibili.com/video/BV1kpCDzrEd6/) | ![4:3 Cover](./assets/cover_4x3.jpg) |
-
----
-
-## 用户需要准备的输入 / Required & Optional Inputs
-
-| 类型 | 输入内容 | 说明与注意事项 |
-| :--- | :--- | :--- |
-| **必选** | **视频片段（`.mp4` / `.mov`）** | 支持 **手机竖拍（9:16，自动处理 `rotation=90` 旋转信息）** 与 **运动相机横屏（16:9）**，自适应 `25 / 30 / 60 fps` 原生帧率。<br>⚠️ **请保留带时间戳的原文件名**（如 `VID_20261213_163105.mp4`）或原始文件的 `creation_time` 元数据，避免通过微信等压缩传输导致拍摄时间丢失。 |
-| **必选** | **运动数据文件（`.fit`）** | 来自 Garmin 佳明 / COROS 高驰 / Stryd 等平台导出的 `.fit` 活动文件；自动解析距离、配速、心率、**步频（Cadence Spm）**、功率、风阻百分比、海拔、坡度、温湿度与 GPS 轨迹。 |
-| **可选** | **标题文案 / 封面指定底图** | 不指定时结合路线、里程与实测数据自动生成，并优先从风景/跟拍背影帧选取封面底图。 |
-| **可选** | **片头口播片段 / 降噪与配乐偏好** | 可指定某段出镜口播作为片头并叠加萤火虫轨迹；竖屏无口播片段时可自动生成 3.5 秒全程轨迹开场卡；支持按需开启降吸鼻音、Gemini 字幕与 CC0 BGM 混音。 |
-
----
-
-## 核心能力 / Features
-
-1. **横屏 16:9 / 手机竖屏 9:16 全兼容 + HLG HDR 无损保留 (`01_raw / 02_assets` + 根目录直出成品)**
-   - 自动识别手机竖拍 `rotation=90` 与横竖屏分辨率，并匹配原生帧率（`25 / 30 / 60 fps`）。
-   - 自动保留 iPhone 10-bit HLG HDR 色彩空间（`hevc Main 10` + `bt2020nc`），遇到不支持 10-bit HEVC 的设备（如部分 Windows 环境）或传 `--hdr-mode sdr` 时自动降级转 SDR BT.709，并自动筛选主立体声音轨（跳过 `apple_apac`）。
-   - 原始素材与中间资产收纳进 `01_raw/` 与 `02_assets/`，**封面图与最终无字幕版 / 硬字幕版 / `.srt` 直接放在项目根目录**，方便一键上传。
-2. **时间戳对齐、传感器适配与智能轨迹截断 (`inspect_session.py`)**
-   - 自动解析 `VID_YYYYMMDD_HHMMSS_*` 或 MP4/MOV `creation_time`，按时间线匹配多段视频与 `.fit` 轨迹。
-   - **智能截断判断**：仅在末段视频结束后为低速散步时才自动截断尾段多余轨迹；若输入仅是长跑途中的几段精彩跟拍，会自动保留完整全程轨迹。
-3. **多帧率平滑数据浮层 + 萤火虫开场 (`render_hud.py`)**
-   - 子帧平滑插值，公里数 `.01 km` 线性推进；横屏采用左右平台水印安全条带，**竖屏采用 `1080×720` 顶部紧凑双栏布局**（彻底避开中央跑步主体与底部平台文案区）。
-   - 优雅降级传感器支持：有 Stryd 时显示 **Power + Wind %**，纯手表 FIT 时自动切换显示 **Cadence（步频 Spm）**。
-   - 2× 超采样抗锯齿青绿萤火虫 GPS 轨迹开场动画 + 居中平铺实时里程跳数，支持 3.5 秒独立暗底竖屏轨迹开场与 `"正片开始"` 转场卡。
-4. **三频段侧链降吸鼻音 (`build_vlog.py` & `audio-desniff.md`)**
-   - 保留 `<=250Hz` 真实落地脚步声，仅对高频吸鼻涕/气流嘶声做快速侧链压缩，并严格跳过口播片段不损人声。
-5. **过马路 / 低速回头自动粗剪 (`detect_crossings.py`)**
-   - 结合 FIT 低速区间与 4fps 画面中心抖动检测，生成缩略图拼图人工复核后，用 FFmpeg 无损裁剪拼接。
-6. **Gemini 字幕与自适应硬字幕压制 (`burn_subtitles.py` & `subtitles-gemini.md`)**
-   - 提取 16kHz 单声道 MP3 上传大模型低成本转 `.srt`，并在项目根目录产出 **无字幕版 MP4**、**独立 `.srt`** 与 **像素宽度感知自动换行（横竖屏通用，自动避让底部 UI）硬字幕压制版 MP4**。
-7. **CC0 免费可商用 BGM 无缝循环与混音 (`make_bgm_loop.py`)**
-   - 多首曲目响度统一（`loudnorm`）+ 交叉淡入淡出合成母带循环，口播段低音量垫底，视频与字幕全流无损拷贝（`-c:v copy`）。
-8. **16:9 / 4:3 / 9:16 三比例封面图生成 (`make_cover.py`)**
-   - 一键输出适配横屏（`1920×1080`）、信息流（`1440×1080`）与手机竖屏（`1080×1920`）的干净纪录片风格封面图。
-
----
-
-## 标准项目输出结构 / Project Structure
-
-```text
-<ActivityProject>/
-├── 01_raw/                  # 原始相机/手机 MP4/MOV + .fit 数据文件
-├── 02_assets/               # BGM 曲库/循环母带、单独浮层、模型记录、清单 JSON
-├── 封面_xxx_16x9.jpg        # 16:9 横屏封面 (1920x1080)
-├── 封面_xxx_4x3.jpg         # 4:3 封面 (1440x1080) —— 或竖屏项目输出 封面_xxx_9x16.jpg (1080x1920)
-├── xxx_无字幕版.mp4         # 干净无字幕成片
-├── xxx_硬字幕压制版.mp4     # 烧录硬字幕成片
-└── xxx.srt                  # 独立外部 SRT 字幕
+## 数据与项目结构
 ```
-
----
-
-## 仓库目录结构 / Skill Repository Tree
-
-```text
-sports-vlog-editor/
-├── SKILL.md                      # Agent Skill 核心工作流规范
-├── README.md                     # 项目说明文档
-├── LICENSE                       # MIT License
-├── assets/                       # README 展示动图、截图与三比例封面样例
-├── scripts/
-│   ├── inspect_session.py        # 视频与 FIT 时间线对齐、HDR 检测及智能截断
-│   ├── render_hud.py             # 多帧率 HUD（3x 超采样轨迹）/ 萤火虫开场渲染
-│   ├── build_vlog.py             # 批量并行渲染、HLG 保留 / SDR 回退与降吸鼻音合成
-│   ├── detect_crossings.py       # 过马路/回头片段检测与无损裁剪
-│   ├── make_bgm_loop.py          # CC0 BGM 响度均衡循环与无损混音
-│   ├── burn_subtitles.py         # 通用硬字幕压制（横竖屏自适应换行，兼容 HLG/SDR）
-│   └── make_cover.py             # 16:9 / 4:3 / 9:16 三比例封面图生成
-└── references/
-    ├── audio-desniff.md          # 三频段侧链降吸鼻音调参指南
-    ├── subtitles-gemini.md       # Gemini CLI 长视频字幕提取与三版本封装指南
-    └── bgm-sources.md            # 免费可商用 CC0 音乐与混音建议
+<项目>/
+  project.json      # 标题、片段、FIT 路径、布局、渲染选项、天气缓存信息、封面构图
+  01_raw/           # 原始视频与 .fit（不改动用户源文件）
+  02_assets/weather/weather_latest.json
+  <标题>.mp4        # 成片
+  封面_<标题>_9x16.jpg
 ```
+配置文件（最近项目、Garmin 邮箱/区域）在 `%LOCALAPPDATA%/SportsVlogStudio/config.json`。
 
----
+## 仓库与贡献
+- 项目主页 / 分支上游：<https://github.com/gooin/sports-vlog-editor>
+- 克隆：`git clone https://github.com/gooin/sports-vlog-editor.git`
+- 问题反馈 / PR：<https://github.com/gooin/sports-vlog-editor/issues>
+- 说明：本目录为桌面版实现，基于上游 `sports-vlog-editor`（MIT License，见 `LICENSE`）。界面的示例截图不随仓库提供，请用自己或可公开的演示素材生成。
 
-## 环境依赖 / Prerequisites
-
-- **FFmpeg & FFprobe**（macOS 自动使用 `h264_videotoolbox` 硬件加速，Linux/Windows 自动兼容 `libx264`）
-- **[uv](https://docs.astral.sh/uv/)**（自动管理 `pillow` 与 `fitparse` 依赖）
-- 可选：`gemini-api` CLI（用于长视频低成本生成 `.srt` 字幕或 AI 生成 BGM）
-
----
-
-## 安装为本地 Agent Skill
-
-```bash
-git clone https://github.com/gooin/sports-vlog-editor.git ~/.agents/skills/sports-vlog-editor
+## 源码结构
 ```
-
-或在支持 `skills` CLI 的环境直接安装：
-
-```bash
-npx skills add gooin/sports-vlog-editor
+run.py                 入口
+slv/fitcore.py         FIT 解析、1Hz 表、GPS 投影、字体、文字阴影、小地图/标记合成
+slv/weather.py         Open-Meteo 拉取/缓存、WMO→中文+图标、风力/风向、矢量天气图标
+slv/components.py      11 个组件 sprite 渲染 + 默认布局
+slv/overlay.py         Scene：任意时间采样 + 逐帧合成叠加层；轨迹开场卡
+slv/video.py           ffmpeg 定位、探测、取帧、编码（含 desniff）、拼接
+slv/cover.py           封面渲染（取帧 + 缩放/平移 + 轨迹/遥测）
+slv/garmin.py          garminconnect 登录 / 活动列表 / FIT 下载解包
+slv/project.py         项目模型与自动保存
+slv/canvas.py          可拖拽/缩放/键盘微调的布局画布
+slv/gui.py             PySide6 主窗口与三个页签、Garmin 对话框、后台线程
 ```
+重新打包（已装 PyInstaller + PySide6）：
+```
+python -m PyInstaller --noconfirm --clean --windowed --name SportsVlogStudio ^
+  --icon slv/assets/icon.ico --add-data "slv/assets;slv/assets" ^
+  --collect-all garminconnect --collect-data fitparse --hidden-import fitparse run.py
+```
+打包后把 `ffmpeg.exe`、`ffprobe.exe` 放入 `dist/SportsVlogStudio/bin/`（本次已放好）。
+自测：`SportsVlogStudio.exe --selftest` 与 `SportsVlogStudio.exe --smoketest <素材文件夹> [--render]`。
 
----
-
-## License
-
-[MIT](./LICENSE)
+## 与旧命令行流程的差异
+- 保留：HUD 组件、轨迹开场卡、desniff 去鼻音、原声增益、无损拼接、封面、竖/横屏与多帧率
+- 移除：BGM 混音（按要求）
+- 未纳入桌面版：Gemini 语音识别字幕（需 API Key，可后续加）、2.5s「正片开始」标题卡、过马路/回头段自动检测裁剪
