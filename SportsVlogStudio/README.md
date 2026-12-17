@@ -3,12 +3,36 @@
 把运动相机 / 手机跑步视频 + Garmin / COROS / Stryd `.fit` 或 Garmin 账号活动，一键做成带平滑数据 HUD 的成片。
 基于 `sports-vlog-editor` 技能改写为 PySide6 桌面软件（源码在 `slv/`，已用 PyInstaller 打包）。
 
-## 运行
+## 下载（普通用户，无需安装 Python）
 
-双击 `dist/SportsVlogStudio/SportsVlogStudio.exe`（整目录一起拷贝，内含 ffmpeg/ffprobe，无需另装）。
+1. 打开 Release 页面：<https://github.com/frhfeng/sports-vlog-editor-Windows/releases/latest>
+2. 下载 **`SportsVlogStudio-win64.zip`**（约 219 MB，已内置 `ffmpeg.exe` / `ffprobe.exe`）
+3. 解压后**双击 `SportsVlogStudio.exe`** 即可使用
 
-- 首次打开是欢迎页 → 「新建项目」选保存位置与标题；或「打开项目」选已有项目/素材文件夹。
-- 打开含 `01_raw/` 的文件夹时，会自动识别里面的 `.fit` 与 `.mp4/.mov` 并接管为项目（不需要 project.json）。
+- 系统要求：Windows 10 / 11 x64
+- 首次打开是欢迎页 → 「新建项目」选保存位置与标题；或「打开项目」选已有项目 / 含 `01_raw/` 的素材文件夹
+  （会自动识别里面的 `.fit` 与 `.mp4/.mov` 并接管为项目，不需要 project.json）
+
+## 快速上手（5 步）
+
+1. 【① 素材 / 导出】「＋ 添加视频」→「导入 .fit 文件」或「Garmin 账号…」登录后下载所选活动的 FIT
+2. 【② 布局编辑】拖动组件摆位置、滚轮缩放；天气自动获取（含城市名）
+3. 【③ 封面】选视频帧、调缩放/位置与比例
+4. 回【① 素材 / 导出】按需设置开场轨迹卡 / 原声增益 / 码率 → 点「▶ 生成成片」
+5. 成片输出到项目目录 `<标题>.mp4`，封面输出 `封面_<标题>_<比例>.jpg`
+
+## 从源码运行（开发者）
+
+要求：Python 3.10+（3.13 测试通过）；`ffmpeg` / `ffprobe` 可用（`winget install Gyan.FFmpeg`，或把两个 exe 放进程序目录的 `bin/`）。
+
+```powershell
+git clone https://github.com/frhfeng/sports-vlog-editor-Windows.git
+cd sports-vlog-editor-Windows\SportsVlogStudio
+pip install pillow fitparse PySide6 garminconnect
+python run.py
+```
+
+> 源码入口在 `SportsVlogStudio/` 子目录（`run.py` 与 `slv/` 同级）；根目录的 `run.py` 只是重复文件，单独运行会报 `No module named slv`。
 
 ## 三个页签
 
