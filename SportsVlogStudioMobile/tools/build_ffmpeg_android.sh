@@ -53,12 +53,14 @@ curl -fsSL -o ffmpeg.tar.xz https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz
 tar xf ffmpeg.tar.xz
 cd ffmpeg-7.1
 export PKG_CONFIG_PATH="$WORK/prefix/lib/pkgconfig"
+export PKG_CONFIG_LIBDIR="$WORK/prefix/lib/pkgconfig"
 ./configure \
   --prefix="$WORK/ffprefix" \
   --target-os=android --arch=aarch64 --cpu=armv8-a \
   --enable-cross-compile \
   --cross-prefix="$TOOLCHAIN/bin/llvm-" \
   --cc="$CC" --cxx="$CXX" \
+  --pkg-config=pkg-config \
   --sysroot="$SYSROOT" \
   --enable-gpl --enable-libx264 --enable-small \
   --disable-doc --disable-debug --disable-symver --disable-ffplay \

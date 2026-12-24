@@ -23,6 +23,13 @@ jobs:
           name: ffmpeg-android-arm64
           path: out_libs/*.so
           if-no-files-found: error
+      - name: Upload ffmpeg config log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-config-log
+          path: /tmp/**/ffbuild/config.log
+          if-no-files-found: ignore
 
   build:
     needs: ffmpeg
