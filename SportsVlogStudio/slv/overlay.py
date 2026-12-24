@@ -22,10 +22,22 @@ CANVAS = {"portrait": (1080, 1920), "landscape": (1920, 1080)}
 
 class Scene:
     def __init__(self, fit_path, orientation="portrait", layout=None, weather_samples=None,
-                 tz_offset=8.0, city=""):
+                 tz_offset=8.0, city="", native_size=None):
         self.orientation = orientation
         self.city = city or ""
-        self.W, self.H = CANVAS[orientation]
+        self.design_w, self.design_h = CANVAS[orientation]
+        # native_size: render at the source video's own WxH; layout is scaled uniformly & centered
+        self.native_size = (int(native_size[0]), int(native_size[1])) if native_size else None
+        if self.native_size:
+            W, H = self.native_size
+            self.k = min(W / float(self.design_w), H / float(self.design_h))
+            self.ox = (W - self.design_w * self.k) / 2.0
+            self.oy = (H - self.design_h * self.k) / 2.0
+            self.W, self.H = W, H
+        else:
+            self.k = 1.0
+            self.ox = self.oy = 0.0
+            self.W, self.H = self.design_w, self.design_h
         self.sec_table, self.t0, self.t1, self.caps = load_fit_records(fit_path)
         self.tz_offset = float(tz_offset)
         self.layout = C.normalize_layout(layout, orientation)
@@ -135,7 +147,7 @@ class Scene:
     # ------------------------------------------------------------------ components
     def render_comp(self, name, st):
         lay = self.layout.get(name, {})
-        s = float(lay.get("scale", 1.0))
+        s = float(lay.get("scale", 1.0)) * self.k
         caps = self.caps
         if name == "distance":
             return C.metric_sprite(f"{st['dist_km']:.2f}", " Km", "Distance", scale=s)
@@ -143,6 +155,8 @@ class Scene:
             return C.metric_sprite(st["pace_str"], "", "Pace", scale=s)
         if name == "hr":
             return C.metric_sprite(str(st["hr"]) if st["hr"] > 0 else "--", " Bpm", "Heart rate", scale=s)
+        if name == "cadence":
+            return C.metric_sprite(str(st["cad"]) if st["cad"] > 0 else "--", " Spm", "Cadence", scale=s)
         if name == "power":
             if caps.get("has_power"):
                 return C.metric_sprite(str(st["power"]) if st["power"] > 0 else "--", " W", "Power", scale=s)
@@ -176,7 +190,9 @@ class Scene:
             if not lay.get("visible", True):
                 continue
             sp = self.render_comp(name, st)
-            canvas.alpha_composite(sp, (int(round(lay.get("x", 0))), int(round(lay.get("y", 0)))))
+            px = self.ox + float(lay.get("x", 0)) * self.k
+            py = self.oy + float(lay.get("y", 0)) * self.k
+            canvas.alpha_composite(sp, (int(round(px)), int(round(py))))
         return canvas, st
 
     def comp_rect(self, name, st=None):
@@ -196,7 +212,7 @@ class Scene:
     def _card_base(self):
         if "base" in self._card_cache:
             return self._card_cache
-        W, H = self.W, self.H
+        W, H = self.design_w, self.design_h
         cl = self._card_layout()
         S = cl["S"]
         RX0, RY0, RX1, RY1 = cl["RX0"], cl["RY0"], cl["RX1"], cl["RY1"]
@@ -229,7 +245,7 @@ class Scene:
     def card_frames(self, duration=3.5, fps=30.0):
         """Yield full-canvas RGBA frames of the dark-slate firefly route intro card."""
         cc = self._card_base()
-        W, H = self.W, self.H
+        W, H = self.design_w, self.design_h
         base, pts, pts_hi_box, cl = cc["base"], cc["pts"], cc["pts_hi_box"], cc["cl"]
         RX0, RY0, RX1, RY1 = cl["RX0"], cl["RY0"], cl["RX1"], cl["RY1"]
         RW, RH, S = RX1 - RX0, RY1 - RY0, cl["S"]

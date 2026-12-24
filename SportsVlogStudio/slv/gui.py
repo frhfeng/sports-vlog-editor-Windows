@@ -1,5 +1,6 @@
 """PySide6 GUI for Sports Vlog Studio."""
 
+import copy
 import datetime
 import json
 import os
@@ -24,12 +25,13 @@ from . import __version__
 from . import components as C
 from . import cover as cover_mod
 from . import garmin as gm
+from . import summary as summary_mod
 from . import video as vid
 from . import weather as wx
 from .canvas import LayoutCanvas, pil_to_qpixmap
 from .fitcore import app_data_dir
 from .overlay import Scene
-from .project import Project, default_workspace
+from .project import Project, default_workspace, load_layout_presets, save_layout_presets
 
 CONFIG_PATH = os.path.join(app_data_dir(), "config.json")
 
@@ -137,6 +139,7 @@ class RenderWorker(QThread):
                 s["clips"], s["options"], self.out_path,
                 progress_cb=lambda d, t, l: self.progress.emit(int(d), int(t), l),
                 cancel=self.cancel_evt, city=s.get("city", ""),
+                native_size=s.get("native_size"),
             )
             self.done.emit(out)
         except vid.RenderCancelled:
@@ -398,6 +401,10 @@ class MainWindow(QMainWindow):
         self._render_worker = None
         self._weather_worker = None
         self._cover_worker_frame = (None, None)   # key, PIL image
+        self._cover_scene = None
+        self._cover_scene_key = None
+        self._cover_sum_ctx = None
+        self._cover_sum_key = None
         self._fit_cache_sig = None
 
         self._build_ui()
@@ -585,9 +592,10 @@ class MainWindow(QMainWindow):
         g3l.setHorizontalSpacing(12)
         g3l.setVerticalSpacing(8)
         self.orient_combo = QComboBox()
-        self.orient_combo.addItem("自动（按视频方向）", "auto")
+        self.orient_combo.addItem("自动（按视频方向，9:16 / 16:9 标准尺寸）", "auto")
         self.orient_combo.addItem("竖屏 9:16  (1080×1920)", "portrait")
         self.orient_combo.addItem("横屏 16:9  (1920×1080)", "landscape")
+        self.orient_combo.addItem("跟随原视频分辨率（原尺寸输出，如 4K 2160×3840）", "native")
         self.orient_combo.currentIndexChanged.connect(self._on_orient_changed)
         g3l.addWidget(QLabel("画面方向"), 0, 0)
         g3l.addWidget(self.orient_combo, 0, 1, 1, 3)
@@ -616,6 +624,7 @@ class MainWindow(QMainWindow):
         self.bitrate_combo = QComboBox()
         for b in ("8M", "12M", "16M", "20M"):
             self.bitrate_combo.addItem(f"{b}（约 {b[:-1]} Mbps）", b)
+        self.bitrate_combo.addItem("原视频码率（跟随源视频，无需输入数值）", "source")
         self.bitrate_combo.currentIndexChanged.connect(self._on_opts_changed)
         g3l.addWidget(self.bitrate_combo, 3, 1)
         self.fps_lbl = QLabel("帧率：自动")
@@ -705,8 +714,9 @@ class MainWindow(QMainWindow):
         self.comp_list.setMinimumHeight(330)
         self.comp_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.comp_list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.comp_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.comp_list.itemChanged.connect(self._on_comp_check)
-        self.comp_list.currentRowChanged.connect(self._on_comp_row)
+        self.comp_list.itemSelectionChanged.connect(self._on_comp_selection_changed)
         g1l.addWidget(self.comp_list)
         left.addWidget(g1, 1)
 
@@ -727,6 +737,30 @@ class MainWindow(QMainWindow):
         b_reset_all.clicked.connect(self._reset_layout)
         brow.addWidget(b_reset_all)
         left.addLayout(brow)
+
+        g_preset = QGroupBox("布局方案（当前画面方向）")
+        pl = QVBoxLayout(g_preset)
+        pl.setSpacing(6)
+        self.preset_combo = QComboBox()
+        self.preset_combo.currentIndexChanged.connect(self._on_preset_sel)
+        pl.addWidget(self.preset_combo)
+        prow = QHBoxLayout()
+        prow.setSpacing(4)
+        self.btn_preset_save = QPushButton("保存当前…")
+        self.btn_preset_save.clicked.connect(self._on_preset_save)
+        self.btn_preset_load = QPushButton("加载")
+        self.btn_preset_load.clicked.connect(self._on_preset_load)
+        self.btn_preset_del = QPushButton("删除")
+        self.btn_preset_del.clicked.connect(self._on_preset_del)
+        prow.addWidget(self.btn_preset_save, 1)
+        prow.addWidget(self.btn_preset_load)
+        prow.addWidget(self.btn_preset_del)
+        pl.addLayout(prow)
+        self.preset_hint = QLabel("")
+        self.preset_hint.setObjectName("hint")
+        self.preset_hint.setWordWrap(True)
+        pl.addWidget(self.preset_hint)
+        left.addWidget(g_preset)
 
         g2 = QGroupBox("天气组件（Open-Meteo 免费）")
         g2l = QVBoxLayout(g2)
@@ -795,12 +829,14 @@ class MainWindow(QMainWindow):
         crow.addStretch(1)
         right.addLayout(crow, 1)
 
-        self.layout_hint = QLabel("拖动组件 = 移动　·　滚轮 = 缩放所选　·　方向键 = 1px 微调（Shift 10px）　·　右键组件 = 恢复该组件默认位置")
+        self.layout_hint = QLabel("拖动=移动（10px 网格；居中/组件对齐辅助线；Alt 自由）· 滚轮=缩放 · Ctrl/Shift+单击=多选（整体移动/缩放）· 方向键=微调 1px（Shift 10px）· 右键=恢复默认 · 辅助线仅编辑时显示")
         self.layout_hint.setObjectName("hint")
+        self.layout_hint.setWordWrap(True)
         self.layout_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         right.addWidget(self.layout_hint)
 
         lay.addLayout(right, 1)
+        self._reload_presets_combo()
 
     # ================================================================== TAB 3
     def _build_tab_cover(self):
@@ -808,32 +844,44 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(16, 12, 16, 12)
         lay.setSpacing(16)
 
-        # controls
         ctl = QWidget()
-        ctl.setFixedWidth(380)
+        ctl.setFixedWidth(374)
         cl = QVBoxLayout(ctl)
         cl.setContentsMargins(0, 0, 0, 0)
-        cl.setSpacing(8)
+        cl.setSpacing(10)
+
+        def _grid_spacing(g):
+            g.setContentsMargins(2, 4, 2, 2)
+            g.setHorizontalSpacing(10)
+            g.setVerticalSpacing(6)
+
+        def _row_label(text):
+            lb = QLabel(text)
+            lb.setFixedWidth(64)
+            return lb
 
         g1 = QGroupBox("取帧")
         g1l = QGridLayout(g1)
-        g1l.setVerticalSpacing(8)
-        g1l.addWidget(QLabel("视频片段"), 0, 0)
+        _grid_spacing(g1l)
+        g1l.addWidget(_row_label("视频片段"), 0, 0)
         self.cover_clip_combo = QComboBox()
         self.cover_clip_combo.currentIndexChanged.connect(self._on_cover_control_changed)
         g1l.addWidget(self.cover_clip_combo, 0, 1)
-        g1l.addWidget(QLabel("画面时间"), 1, 0)
+        g1l.addWidget(_row_label("画面时间"), 1, 0)
         self.cover_time_slider = QSlider(Qt.Orientation.Horizontal)
         self.cover_time_slider.setRange(0, 1000)
         self.cover_time_slider.valueChanged.connect(self._on_cover_control_changed)
         g1l.addWidget(self.cover_time_slider, 1, 1)
         tr = QHBoxLayout()
-        self.btn_prev_frame = QPushButton("◀ 上一帧")
+        tr.setSpacing(6)
+        self.btn_prev_frame = QPushButton("上一帧")
+        self.btn_prev_frame.setFixedWidth(78)
         self.btn_prev_frame.clicked.connect(lambda: self._step_cover_frame(-1))
         self.cover_time_lbl = QLabel("0.00s")
         self.cover_time_lbl.setFixedWidth(84)
         self.cover_time_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.btn_next_frame = QPushButton("下一帧 ▶")
+        self.btn_next_frame = QPushButton("下一帧")
+        self.btn_next_frame.setFixedWidth(78)
         self.btn_next_frame.clicked.connect(lambda: self._step_cover_frame(1))
         tr.addWidget(self.btn_prev_frame)
         tr.addWidget(self.cover_time_lbl)
@@ -842,44 +890,114 @@ class MainWindow(QMainWindow):
         g1l.addLayout(tr, 2, 0, 1, 2)
         cl.addWidget(g1)
 
-        g2 = QGroupBox("构图（位置 / 缩放）")
+        g2 = QGroupBox("构图（缩放 / 位置）")
         g2l = QGridLayout(g2)
-        g2l.setVerticalSpacing(8)
-        g2l.addWidget(QLabel("缩放"), 0, 0)
+        _grid_spacing(g2l)
+        g2l.addWidget(_row_label("缩放"), 0, 0)
         self.cover_zoom = QSlider(Qt.Orientation.Horizontal)
         self.cover_zoom.setRange(100, 300)
         self.cover_zoom.valueChanged.connect(self._on_cover_control_changed)
         self.cover_zoom_lbl = QLabel("1.00×")
+        self.cover_zoom_lbl.setFixedWidth(48)
         g2l.addWidget(self.cover_zoom, 0, 1)
         g2l.addWidget(self.cover_zoom_lbl, 0, 2)
-        g2l.addWidget(QLabel("水平"), 1, 0)
+        g2l.addWidget(_row_label("水平"), 1, 0)
         self.cover_offx = QSlider(Qt.Orientation.Horizontal)
         self.cover_offx.setRange(-100, 100)
         self.cover_offx.valueChanged.connect(self._on_cover_control_changed)
         self.cover_offx_lbl = QLabel("0")
+        self.cover_offx_lbl.setFixedWidth(48)
         g2l.addWidget(self.cover_offx, 1, 1)
         g2l.addWidget(self.cover_offx_lbl, 1, 2)
-        g2l.addWidget(QLabel("垂直"), 2, 0)
+        g2l.addWidget(_row_label("垂直"), 2, 0)
         self.cover_offy = QSlider(Qt.Orientation.Horizontal)
         self.cover_offy.setRange(-100, 100)
         self.cover_offy.valueChanged.connect(self._on_cover_control_changed)
         self.cover_offy_lbl = QLabel("0")
+        self.cover_offy_lbl.setFixedWidth(48)
         g2l.addWidget(self.cover_offy, 2, 1)
         g2l.addWidget(self.cover_offy_lbl, 2, 2)
-        g2l.addWidget(QLabel("封面标题"), 3, 0)
+        g2l.addWidget(_row_label("封面标题"), 3, 0)
         self.cover_title_edit = QLineEdit()
         self.cover_title_edit.textChanged.connect(self._on_cover_control_changed)
         g2l.addWidget(self.cover_title_edit, 3, 1, 1, 2)
-        g2l.addWidget(QLabel("比例"), 4, 0)
+        g2l.addWidget(_row_label("比例"), 4, 0)
         self.cover_aspect = QComboBox()
         for _key in cover_mod.ASPECTS:
             self.cover_aspect.addItem(cover_mod.ASPECT_LABELS.get(_key, _key), _key)
         self.cover_aspect.currentIndexChanged.connect(self._on_cover_control_changed)
-        g2l.addWidget(self.cover_aspect, 4, 1)
+        g2l.addWidget(self.cover_aspect, 4, 1, 1, 2)
         self.cover_reset_btn = QPushButton("重置构图")
+        self.cover_reset_btn.setFixedWidth(96)
         self.cover_reset_btn.clicked.connect(self._reset_cover_compose)
-        g2l.addWidget(self.cover_reset_btn, 4, 2)
+        g2l.addWidget(self.cover_reset_btn, 5, 1, 1, 2, Qt.AlignmentFlag.AlignRight)
         cl.addWidget(g2)
+
+        g_orig = QGroupBox("封面原元素（单独开关）")
+        gol = QGridLayout(g_orig)
+        _grid_spacing(gol)
+        self.cov_orig_chk = {}
+        for _i, _k in enumerate(cover_mod.COVER_ORIG_KEYS):
+            cb = QCheckBox(cover_mod.COVER_ORIG_LABELS[_k])
+            cb.setToolTip("原始封面元素，可勾选开关；右侧预览可拖动 / 缩放，网格与对齐辅助线同步骤②")
+            cb.stateChanged.connect(lambda state, kk=_k: self._on_cover_orig_toggled(kk, state))
+            self.cov_orig_chk[_k] = cb
+            gol.addWidget(cb, _i // 2, _i % 2)
+        cl.addWidget(g_orig)
+
+        g_stat = QGroupBox("原数据栏（独立数据项 · 逐项开关）")
+        gstl = QGridLayout(g_stat)
+        _grid_spacing(gstl)
+        self.cov_stat_chk = {}
+        _stat_tips = {
+            "cover_stat_pace": "配速：全程平均配速（分'秒\"/km）",
+            "cover_stat_hr": "心率：全程平均心率（次/分，仅统计大于 0 的读数）",
+            "cover_stat_power": "功率：全程平均功率（瓦）；无功率传感器时显示平均步频（步/分）",
+            "cover_stat_temp": "气温：全程平均气温（摄氏度，来自 FIT 传感器）",
+        }
+        for _i, _k in enumerate(cover_mod.COVER_STAT_KEYS):
+            cb = QCheckBox(cover_mod.COVER_STAT_LABELS[_k])
+            cb.setToolTip(_stat_tips.get(_k, ""))
+            cb.stateChanged.connect(lambda state, kk=_k: self._on_cover_stat_toggled(kk, state))
+            self.cov_stat_chk[_k] = cb
+            gstl.addWidget(cb, _i // 2, _i % 2)
+        cl.addWidget(g_stat)
+
+        g_hud = QGroupBox("汇总指标（全程口径 · 逐项开关）")
+        ghl = QGridLayout(g_hud)
+        _grid_spacing(ghl)
+        self.cov_hud_chk = {}
+        for _i, _k in enumerate(cover_mod.COVER_HUD_KEYS):
+            cb = QCheckBox(cover_mod.COVER_HUD_LABELS[_k])
+            _cn, _defn, _unit = summary_mod.SUMMARY_DEFS.get(_k, ("", "", ""))
+            if _cn:
+                cb.setToolTip(f"{_cn}：{_defn}")
+            cb.stateChanged.connect(lambda state, kk=_k: self._on_cover_hud_toggled(kk, state))
+            self.cov_hud_chk[_k] = cb
+            ghl.addWidget(cb, _i // 2, _i % 2)
+        cl.addWidget(g_hud)
+
+        g_scale = QGroupBox("所选组件缩放")
+        gsl = QVBoxLayout(g_scale)
+        gsl.setContentsMargins(2, 4, 2, 2)
+        gsl.setSpacing(6)
+        srow = QHBoxLayout()
+        srow.setSpacing(8)
+        srow.addWidget(QLabel("缩放"))
+        self.cover_comp_scale = QSlider(Qt.Orientation.Horizontal)
+        self.cover_comp_scale.setRange(35, 250)
+        self.cover_comp_scale.setValue(100)
+        self.cover_comp_scale.valueChanged.connect(self._on_cover_comp_scale)
+        self.cover_comp_scale_lbl = QLabel("100%")
+        self.cover_comp_scale_lbl.setFixedWidth(46)
+        srow.addWidget(self.cover_comp_scale, 1)
+        srow.addWidget(self.cover_comp_scale_lbl)
+        gsl.addLayout(srow)
+        hint_comp = QLabel("右侧预览与步骤②同款交互：单击选中、拖动移动、滚轮缩放、按住 Ctrl 或 Shift 多选；10 像素网格 + 居中/组件对齐辅助线（仅编辑显示，不会画进封面）；方向键微调、右键恢复默认。所有文字类组件与「原数据栏」同一字号、颜色与尺寸（以原数据栏为基准）。")
+        hint_comp.setObjectName("hint")
+        hint_comp.setWordWrap(True)
+        gsl.addWidget(hint_comp)
+        cl.addWidget(g_scale)
 
         self.btn_save_cover = QPushButton("生成并保存封面")
         self.btn_save_cover.setObjectName("primary")
@@ -892,14 +1010,24 @@ class MainWindow(QMainWindow):
         cl.addWidget(self.cover_status)
         cl.addStretch(1)
 
-        lay.addWidget(ctl)
+        ctl_scroll = QScrollArea()
+        ctl_scroll.setWidget(ctl)
+        ctl_scroll.setWidgetResizable(True)
+        ctl_scroll.setFixedWidth(392)
+        ctl_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        ctl_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        ctl_scroll.setStyleSheet("QScrollArea{background:transparent;} QScrollArea>QWidget>QWidget{background:transparent;}")
+        lay.addWidget(ctl_scroll)
 
-        # preview
-        self.cover_preview = QLabel("选择片段后显示预览")
-        self.cover_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.cover_preview.setMinimumSize(400, 660)
-        self.cover_preview.setStyleSheet("background:#070d17; border:1px solid #1d3049; border-radius:8px;")
-        lay.addWidget(self.cover_preview, 1)
+        # interactive preview (cover base + component sprites, draggable / scalable)
+        self.cover_canvas = LayoutCanvas()
+        self.cover_canvas.setMinimumSize(420, 560)
+        self.cover_canvas.changed.connect(self._on_cover_canvas_changed)
+        self.cover_canvas.selected_changed.connect(self._on_cover_canvas_selected)
+        self.cover_canvas.scale_requested.connect(self._on_cover_canvas_scale_requested)
+        self.cover_canvas.reset_requested.connect(self._on_cover_reset_requested)
+        self.cover_canvas.status.connect(self._on_cover_canvas_status)
+        lay.addWidget(self.cover_canvas, 1)
 
     # ================================================================== Startup / project load
     def _startup_open(self):
@@ -920,6 +1048,10 @@ class MainWindow(QMainWindow):
         self._scene_key = None
         self._layout_state = None
         self._cover_worker_frame = (None, None)
+        self._cover_scene = None
+        self._cover_scene_key = None
+        self._cover_sum_ctx = None
+        self._cover_sum_key = None
         self._clip_infos = []
         self.cfg["last_project"] = p.root
         save_cfg(self.cfg)
@@ -929,6 +1061,7 @@ class MainWindow(QMainWindow):
         self._refresh_material()
         self._rebuild_comp_list()
         self._refresh_layout_clip_combo()
+        self._reload_presets_combo()
         self._refresh_cover_controls()
         self.tabs.setCurrentIndex(0)
 
@@ -1001,7 +1134,7 @@ class MainWindow(QMainWindow):
             else:
                 self.fit_label.setText("尚未导入 FIT 数据。可以导入 .fit 文件，或通过 Garmin 账号直接读取活动。")
             o = p.data.get("orientation", "auto")
-            idx = {"auto": 0, "portrait": 1, "landscape": 2}.get(o, 0)
+            idx = {"auto": 0, "portrait": 1, "landscape": 2, "native": 3}.get(o, 0)
             self.orient_combo.setCurrentIndex(idx)
             opt = p.options()
             self.intro_chk.setChecked(bool(opt.get("intro_card", True)))
@@ -1013,7 +1146,10 @@ class MainWindow(QMainWindow):
             br = opt.get("bitrate", "16M")
             bi = self.bitrate_combo.findData(br)
             self.bitrate_combo.setCurrentIndex(bi if bi >= 0 else self.bitrate_combo.findData("16M"))
-            self.fps_lbl.setText(f"帧率：{p.resolved_fps():g} fps（按素材自动）· 方向：{'竖屏' if p.resolved_orientation() == 'portrait' else '横屏'}")
+            ori = p.resolved_orientation()
+            o_size = p.native_output_size() or ((1080, 1920) if ori == "portrait" else (1920, 1080))
+            mode_txt = "原视频分辨率" if p.data.get("orientation") == "native" else ("竖屏" if ori == "portrait" else "横屏")
+            self.fps_lbl.setText(f"帧率：{p.resolved_fps():g} fps（按素材自动）· 方向：{mode_txt} · 输出 {o_size[0]}×{o_size[1]}")
             self.out_label.setText("输出：" + p.output_path_default())
             self.head_title.setText("· " + p.title)
         finally:
@@ -1124,6 +1260,7 @@ class MainWindow(QMainWindow):
         self._refresh_material()
         self._rebuild_comp_list()
         self._refresh_layout_clip_combo()
+        self._reload_presets_combo()
 
     def _on_opts_changed(self, *_):
         if self._loading or not self.project:
@@ -1372,14 +1509,14 @@ class MainWindow(QMainWindow):
             self._save_project()
             self.canvas.update()
 
-    def _on_comp_row(self, row):
-        if self._loading or row < 0 or not self.project:
+    def _on_comp_selection_changed(self):
+        if self._loading or not self.project:
             return
-        key = C.COMPONENT_KEYS[row] if row < len(C.COMPONENT_KEYS) else None
-        if not key:
-            return
-        self.canvas.set_selected(key)
-        self._sync_scale_slider(key)
+        rows = sorted(it.row() for it in self.comp_list.selectedItems())
+        keys = [C.COMPONENT_KEYS[r] for r in rows if 0 <= r < len(C.COMPONENT_KEYS)]
+        self.canvas.set_selected_many(keys)
+        if keys:
+            self._sync_scale_slider(keys[-1])
 
     def _sync_scale_slider(self, key):
         p = self.project
@@ -1393,18 +1530,21 @@ class MainWindow(QMainWindow):
         self.scale_lbl.setText(f"{int(round(float(lay.get('scale', 1.0)) * 100))}%")
         self._loading = False
 
-    def _on_canvas_selected(self, name):
-        if not name:
-            return
+    def _on_canvas_selected(self, names):
+        if isinstance(names, str):
+            names = [names] if names else []
+        names = [n for n in (names or []) if n in C.COMPONENT_KEYS]
+        self._loading = True
         try:
-            row = C.COMPONENT_KEYS.index(name)
-        except ValueError:
-            return
-        if self.comp_list.currentRow() != row:
-            self._loading = True
-            self.comp_list.setCurrentRow(row)
+            self.comp_list.clearSelection()
+            for n in names:
+                it = self.comp_list.item(C.COMPONENT_KEYS.index(n))
+                if it is not None:
+                    it.setSelected(True)
+        finally:
             self._loading = False
-        self._sync_scale_slider(name)
+        if names:
+            self._sync_scale_slider(names[-1])
 
     def _on_canvas_changed(self):
         if not self.project:
@@ -1414,7 +1554,8 @@ class MainWindow(QMainWindow):
         self._save_project()
 
     def _on_canvas_scale_requested(self, name, scale):
-        self._sync_scale_slider(name)
+        if name in C.COMPONENT_KEYS and self.comp_list.selectedItems():
+            self._sync_scale_slider(name)
         scene = self._ensure_scene()
         if scene is None or self._layout_state is None:
             return
@@ -1465,18 +1606,21 @@ class MainWindow(QMainWindow):
         self.scale_lbl.setText(f"{val}%")
         if self._loading or not self.project or not self._layout_state:
             return
-        name = self.canvas.sel
-        if not name:
+        names = list(self.canvas.selected) or ([self.canvas.sel] if self.canvas.sel else [])
+        if not names:
             return
-        self.project.data["layout"][self.project.resolved_orientation()][name]["scale"] = round(val / 100.0, 2)
+        lay_all = self.project.data["layout"][self.project.resolved_orientation()]
         scene = self._ensure_scene()
         if scene is None:
             return
-        try:
-            pix = pil_to_qpixmap(scene.render_comp(name, self._layout_state))
-            self.canvas.set_sprite(name, pix)
-        except Exception:
-            pass
+        for name in names:
+            if name not in lay_all:
+                continue
+            lay_all[name]["scale"] = round(val / 100.0, 2)
+            try:
+                self.canvas.set_sprite(name, pil_to_qpixmap(scene.render_comp(name, self._layout_state)))
+            except Exception:
+                pass
         self._save_project()
 
     def _reset_layout(self):
@@ -1488,6 +1632,122 @@ class MainWindow(QMainWindow):
         self._rebuild_comp_list()
         self._schedule_canvas_refresh()
         self.layout_hint.setText("已恢复该画面方向的默认布局。")
+
+    # ------------------------------------------------------------------ layout presets
+    def _reload_presets_combo(self, select_name=None):
+        if not hasattr(self, "preset_combo"):
+            return
+        ori = self.project.resolved_orientation() if self.project else "portrait"
+        items = [p for p in load_layout_presets() if p.get("orientation") == ori]
+        self._preset_items = items
+        self.preset_combo.blockSignals(True)
+        try:
+            self.preset_combo.clear()
+            if not items:
+                self.preset_combo.addItem("（暂无已保存方案）", None)
+            else:
+                for p in items:
+                    label = p["name"]
+                    try:
+                        if p.get("saved_at"):
+                            label += "  ·  " + datetime.datetime.fromtimestamp(p["saved_at"]).strftime("%m-%d %H:%M")
+                    except Exception:
+                        pass
+                    self.preset_combo.addItem(label, p["name"])
+                    self.preset_combo.setItemData(self.preset_combo.count() - 1, f"{p['name']}（{'竖屏' if ori == 'portrait' else '横屏'}）", Qt.ItemDataRole.ToolTipRole)
+                if select_name:
+                    idx = self.preset_combo.findData(select_name)
+                    if idx >= 0:
+                        self.preset_combo.setCurrentIndex(idx)
+        finally:
+            self.preset_combo.blockSignals(False)
+        tag = "竖屏" if ori == "portrait" else "横屏"
+        self.preset_hint.setText(f"{tag}方案 {len(items)} 个 · 保存在本机，跨项目复用；同名保存会询问是否覆盖")
+        self._on_preset_sel()
+
+    def _on_preset_sel(self, *_):
+        has = bool(self.preset_combo.currentData())
+        self.btn_preset_load.setEnabled(has and bool(self.project))
+        self.btn_preset_del.setEnabled(has)
+
+    def _on_preset_save(self):
+        p = self.project
+        if not p:
+            return
+        ori = p.resolved_orientation()
+        presets = load_layout_presets()
+        ori_items = [x for x in presets if x.get("orientation") == ori]
+        default_name = self.preset_combo.currentData() or f"方案 {len(ori_items) + 1}"
+        name, ok = QInputDialog.getText(self, "保存布局方案", "方案名称（当前画面方向；同名将询问是否覆盖）：", text=str(default_name))
+        if not ok:
+            return
+        name = (name or "").strip()[:40]
+        if not name:
+            QMessageBox.information(self, "保存布局方案", "方案名称不能为空。")
+            return
+        idx = next((i for i, x in enumerate(presets) if x.get("orientation") == ori and x.get("name") == name), None)
+        if idx is not None:
+            ans = QMessageBox.question(
+                self, "覆盖布局方案", f"当前方向已有同名方案「{name}」，是否用当前布局覆盖？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+        layout = copy.deepcopy(p.layout_for(ori))
+        record = {"name": name, "orientation": ori, "layout": layout, "saved_at": time.time()}
+        if idx is not None:
+            presets[idx] = record
+        else:
+            presets.append(record)
+        try:
+            save_layout_presets(presets)
+        except Exception as exc:
+            QMessageBox.warning(self, "保存布局方案", f"写入方案文件失败：{exc}")
+            return
+        self._reload_presets_combo(select_name=name)
+        self.layout_hint.setText(f"已保存布局方案「{name}」（{'竖屏' if ori == 'portrait' else '横屏'}，{len(layout)} 个组件）")
+
+    def _on_preset_load(self):
+        p = self.project
+        if not p:
+            return
+        name = self.preset_combo.currentData()
+        if not name:
+            QMessageBox.information(self, "加载布局方案", "还没有已保存的方案，请先点「保存当前…」。")
+            return
+        ori = p.resolved_orientation()
+        rec = next((x for x in load_layout_presets() if x.get("orientation") == ori and x.get("name") == name), None)
+        if rec is None:
+            QMessageBox.warning(self, "加载布局方案", f"未找到方案「{name}」（可能已被删除），已刷新列表。")
+            self._reload_presets_combo()
+            return
+        layout = C.normalize_layout(copy.deepcopy(rec.get("layout") or {}), ori)
+        p.data["layout"][ori] = layout
+        p.save()
+        self._invalidate_scene()
+        self._rebuild_comp_list()
+        self._schedule_canvas_refresh()
+        self.layout_hint.setText(f"已加载布局方案「{name}」：{sum(1 for v in layout.values() if v.get('visible', True))} 个显示组件")
+
+    def _on_preset_del(self):
+        name = self.preset_combo.currentData()
+        if not name:
+            return
+        ori = self.project.resolved_orientation() if self.project else "portrait"
+        ans = QMessageBox.question(
+            self, "删除布局方案", f"删除已保存的方案「{name}」？\n（只删除方案本身，不影响当前画布与项目布局）",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        presets = [x for x in load_layout_presets() if not (x.get("orientation") == ori and x.get("name") == name)]
+        try:
+            save_layout_presets(presets)
+        except Exception as exc:
+            QMessageBox.warning(self, "删除布局方案", f"写入方案文件失败：{exc}")
+            return
+        self._reload_presets_combo()
+        self.layout_hint.setText(f"已删除布局方案「{name}」")
 
     # ================================================================== TAB 3 handlers
     def _refresh_cover_controls(self):
@@ -1514,12 +1774,14 @@ class MainWindow(QMainWindow):
             self.cover_clip_combo.setCurrentIndex(max(0, ci))
             dur = self._current_cover_dur()
             self.cover_time_slider.setRange(0, max(1, int(round(dur * 1000))))
-            self.cover_time_slider.setValue(min(self.cover_time_slider.maximum(), int(round(float(cfg.get("time", 0.5)) * 1000))))
+            self.cover_time_slider.setValue(min(self.cover_time_slider.maximum(),
+                                                int(round(float(cfg.get("time", 0.5)) * 1000))))
             self.cover_zoom.setValue(int(round(float(cfg.get("zoom", 1.0)) * 100)))
             self.cover_offx.setValue(int(round(float(cfg.get("offx", 0.0)) * 100)))
             self.cover_offy.setValue(int(round(float(cfg.get("offy", 0.0)) * 100)))
             self.cover_title_edit.setText(cfg.get("title") or p.title)
             self._update_cover_labels()
+            self._sync_cover_comp_checks()
         finally:
             self._loading = False
         self.t_cover_timer.start()
@@ -1589,25 +1851,275 @@ class MainWindow(QMainWindow):
         self._cover_worker_frame = (key, img)
         return img
 
+    # ------------------------------------------------------------------ cover components (originals + split bar items + summary HUD)
+    def _cover_defaults_ctx(self):
+        p = self.project
+        if not p or not p.has_fit:
+            return None
+        try:
+            sec, t0, t1, caps = p.load_fit()
+        except Exception:
+            return None
+        return {"title": p.cover_cfg().get("title") or p.title, "sec_table": sec, "caps": caps}
+
+    def _current_cover_comp_layout(self, aspect=None):
+        """Return the live dict stored in cfg["comp_layouts"][aspect] (identity preserved once created)."""
+        p = self.project
+        aspect = aspect or (self.cover_aspect.currentData() or "9:16")
+        if not p:
+            return cover_mod.normalize_comp_layout({}, aspect)
+        cfg = p.cover_cfg()
+        cls = cfg.setdefault("comp_layouts", {})
+        raw = cls.get(aspect)
+        complete = isinstance(raw, dict) and all(
+            isinstance(raw.get(k), dict) and "x" in raw.get(k, {}) for k in cover_mod.COVER_COMP_KEYS
+        )
+        if complete:
+            return raw
+        lay = cover_mod.normalize_comp_layout(raw, aspect, ctx=self._cover_defaults_ctx())
+        cls[aspect] = lay
+        return lay
+
+    def _sync_cover_comp_checks(self):
+        if not hasattr(self, "cov_orig_chk"):
+            return
+        lay = self._current_cover_comp_layout()
+        was = self._loading
+        self._loading = True
+        try:
+            for k, cb in self.cov_orig_chk.items():
+                cb.setChecked(bool(lay[k].get("visible", True)))
+            if hasattr(self, "cov_stat_chk"):
+                for k, cb in self.cov_stat_chk.items():
+                    cb.setChecked(bool(lay[k].get("visible", False)))
+            if hasattr(self, "cov_hud_chk"):
+                for k, cb in self.cov_hud_chk.items():
+                    cb.setChecked(bool(lay[k].get("visible", False)))
+        finally:
+            self._loading = was
+
+    def _set_cover_comp_visible(self, key, visible):
+        lay = self._current_cover_comp_layout()
+        if key in lay:
+            lay[key]["visible"] = bool(visible)
+            self._save_project()
+            self.cover_canvas.update()
+
+    def _on_cover_orig_toggled(self, key, state):
+        if self._loading or not self.project:
+            return
+        self._set_cover_comp_visible(key, bool(state))
+
+    def _on_cover_stat_toggled(self, key, state):
+        if self._loading or not self.project:
+            return
+        self._set_cover_comp_visible(key, bool(state))
+
+    def _on_cover_hud_toggled(self, key, state):
+        if self._loading or not self.project:
+            return
+        self._set_cover_comp_visible(key, bool(state))
+
+    def _cover_scene_for(self, aspect, lay):
+        """Scene used only for the full-route minimap sprite (summary metric: 100% traversed)."""
+        p = self.project
+        W0, H0 = cover_mod.ASPECTS.get(aspect, cover_mod.ASPECTS["9:16"])
+        ori_comp = "portrait" if H0 >= W0 else "landscape"
+        key = (p.path_of(p.data["fit"]), ori_comp)
+        if self._cover_scene is None or self._cover_scene_key != key:
+            mini = {"minimap": {"x": 0.0, "y": 0.0, "scale": 1.0, "visible": True}}
+            self._cover_scene = Scene(key[0], ori_comp, mini, p.weather_samples(),
+                                      float(p.options().get("tz_offset", 8.0)), city=p.weather_city())
+            self._cover_scene_key = key
+        sc = self._cover_scene
+        if "minimap" in sc.layout:
+            sc.layout["minimap"]["scale"] = float(lay.get("minimap", {}).get("scale", 1.0))
+        return sc
+
+    def _cover_summary_ctx(self):
+        p = self.project
+        key = (p.path_of(p.data["fit"]), p.weather_city(), len(p.weather_samples()))
+        if self._cover_sum_ctx is None or self._cover_sum_key != key:
+            sec, t0, t1, caps = p.load_fit()
+            sm = summary_mod.compute_summary(sec, caps)
+            ws = p.weather_samples()
+            mid = (float(t0) + float(t1)) / 2.0
+            sample = wx.nearest_sample(ws, mid, max_gap=36 * 3600) if ws else None
+            self._cover_sum_ctx = {"summary": sm, "caps": caps, "weather": sample, "city": p.weather_city()}
+            self._cover_sum_key = key
+        return self._cover_sum_ctx
+
+    def _render_cover_hud_sprite(self, name, scale, ctx, aspect, lay):
+        """Render one summary metric. Every text-type metric uses the original data-bar baseline sprite
+        (same control height, font sizes, colors, shadow and padding); only minimap / progress bar are graphics."""
+        s = max(0.05, float(scale))
+        sm, caps = ctx["summary"], ctx["caps"]
+        S = cover_mod.stat_item_sprite
+        if name == "minimap":
+            sc = self._cover_scene_for(aspect, lay)
+            st = sc.values_at(float(sc.sec_table[-1]["ts_sec"]))
+            return sc.render_comp("minimap", st)
+        if name == "totaldist":
+            return C.totaldist_sprite(sm["total_km"], sm["total_km"], scale=s, unit="公里")
+        if name == "weather":
+            smp = ctx.get("weather")
+            if smp:
+                desc, _kind = wx.describe_code(smp.get("code"))
+                tv = smp.get("temp")
+                val = f"{desc} {int(round(tv))}°" if tv is not None else desc
+                if ctx.get("city"):
+                    val += f" · {ctx['city']}"
+            else:
+                val = "未获取"
+            return S(aspect, "天气 ", val, out_scale=s)
+        if name == "power":
+            if caps.get("has_power") and sm["avg_power"] is not None:
+                return S(aspect, "平均功率 ", f"{sm['avg_power']}W", out_scale=s)
+            cad = str(sm["avg_cad"]) if sm["avg_cad"] is not None else "--"
+            return S(aspect, "平均步频 ", cad, out_scale=s)
+        table = {
+            "distance": ("总距离 ", f"{sm['total_km']:.2f}km"),
+            "pace": ("平均配速 ", sm["avg_pace"]),
+            "hr": ("平均心率 ", str(sm["avg_hr"]) if sm["avg_hr"] is not None else "--"),
+            "cadence": ("平均步频 ", str(sm["avg_cad"]) if sm["avg_cad"] is not None else "--"),
+            "fastest_pace": ("最快配速 ", sm["fastest_pace"] if sm["fastest_pace_sec"] else "--'--\""),
+            "max_hr": ("最高心率 ", str(sm["max_hr"]) if sm["max_hr"] is not None else "--"),
+            "elevation": ("最高海拔 ", f"{sm['max_alt']:.0f}m"),
+            "slope": ("平均坡度 ", f"{sm['avg_slope']}%"),
+            "temp": ("平均气温 ", f"{sm['avg_temp']}°C" if sm["avg_temp"] is not None else "--°C"),
+            "duration": ("运动时长 ", sm["duration"]),
+        }
+        if name in table:
+            lbl, val = table[name]
+            return S(aspect, lbl, val, out_scale=s)
+        raise KeyError(name)
+
+    def _render_cover_all_sprites(self, lay, aspect, title):
+        p = self.project
+        ctx = self._cover_summary_ctx()
+        fit = p.load_fit()
+        out = {}
+        for k in cover_mod.COVER_HUD_KEYS:
+            out[k] = self._render_cover_hud_sprite(k, float(lay[k].get("scale", 1.0)), ctx, aspect, lay)
+        for k in cover_mod.COVER_ORIG_KEYS + cover_mod.COVER_STAT_KEYS:
+            out[k] = cover_mod.render_cover_element(k, aspect, title, fit[0], fit[3],
+                                                    out_scale=float(lay[k].get("scale", 1.0)))
+        return out
+
+    def _refresh_cover_sprites_for(self, names, aspect=None, lay=None, title=None):
+        p = self.project
+        if not p or not p.has_fit or not self._clip_infos:
+            return
+        cfg = p.cover_cfg()
+        if aspect is None:
+            aspect = self.cover_aspect.currentData() or "9:16"
+        if lay is None:
+            lay = self._current_cover_comp_layout(aspect)
+        if title is None:
+            title = cfg.get("title") or p.title
+        try:
+            ctx = self._cover_summary_ctx()
+            fit = p.load_fit()
+            for n in names:
+                if n in cover_mod.COVER_HUD_KEYS:
+                    im = self._render_cover_hud_sprite(n, float(lay[n].get("scale", 1.0)), ctx, aspect, lay)
+                else:
+                    im = cover_mod.render_cover_element(n, aspect, title, fit[0], fit[3],
+                                                        out_scale=float(lay[n].get("scale", 1.0)))
+                self.cover_canvas.set_sprite(n, pil_to_qpixmap(im))
+        except Exception:
+            pass
+
+    def _on_cover_canvas_changed(self):
+        self._save_project()
+
+    def _on_cover_canvas_selected(self, names):
+        if isinstance(names, str):
+            names = [names] if names else []
+        if not names:
+            return
+        lay = self._current_cover_comp_layout()
+        name = names[-1]
+        if name in lay:
+            was = self._loading
+            self._loading = True
+            try:
+                sc = int(round(float(lay[name].get("scale", 1.0)) * 100))
+                self.cover_comp_scale.setValue(sc)
+                self.cover_comp_scale_lbl.setText(f"{sc}%")
+            finally:
+                self._loading = was
+
+    def _on_cover_canvas_scale_requested(self, name, scale):
+        self._save_project()
+        self._refresh_cover_sprites_for([name])
+        self._on_cover_canvas_selected(self.cover_canvas.selected)
+
+    def _on_cover_comp_scale(self, val):
+        self.cover_comp_scale_lbl.setText(f"{val}%")
+        if self._loading or not self.project:
+            return
+        names = list(self.cover_canvas.selected)
+        if not names:
+            return
+        lay = self._current_cover_comp_layout()
+        for n in names:
+            if n in lay:
+                lay[n]["scale"] = round(val / 100.0, 2)
+        self._refresh_cover_sprites_for(names)
+        self._save_project()
+
+    def _on_cover_reset_requested(self, name):
+        if not self.project:
+            return
+        aspect = self.cover_aspect.currentData() or "9:16"
+        lay = self._current_cover_comp_layout(aspect)
+        dft = cover_mod.default_comp_layout(aspect, ctx=self._cover_defaults_ctx()).get(name)
+        if not dft:
+            return
+        vis = bool(lay[name].get("visible", False))
+        lay[name] = {"x": float(dft["x"]), "y": float(dft["y"]), "scale": float(dft["scale"]), "visible": vis}
+        self._refresh_cover_sprites_for([name])
+        self.cover_canvas.update()
+        self._save_project()
+        self.cover_status.setText(f"已恢复「{cover_mod.COVER_COMP_LABELS.get(name, name)}」的默认位置与大小")
+
+    def _on_cover_canvas_status(self, text):
+        msg = str(text)
+        for k in sorted(cover_mod.COVER_COMP_LABELS, key=len, reverse=True):
+            if k in msg:
+                msg = msg.replace(k, cover_mod.COVER_COMP_LABELS[k])
+        msg = msg.replace("Ctrl/Shift+单击", "按住 Ctrl 或 Shift 单击").replace("Shift+方向键", "Shift 加方向键")
+        self.cover_status.setText(msg)
+
     def _do_cover_preview(self):
         p = self.project
         if not p or not p.has_fit or not self._clip_infos:
-            self.cover_preview.setText("请先导入 FIT 与视频片段")
+            self.cover_canvas.set_scene(1080, 1920, None, {}, None)
+            self.cover_status.setText("请先导入 FIT 与视频片段后再调整封面预览")
             return
         clip = self._current_cover_clip()
+        if clip is None:
+            return
         cfg = p.cover_cfg()
         aspect = self.cover_aspect.currentData() or "9:16"
         W0, H0 = cover_mod.ASPECTS.get(aspect, cover_mod.ASPECTS["9:16"])
-        rs = min(380.0 / W0, 650.0 / H0, 0.40)
+        rs = min(620.0 / W0, 840.0 / H0, 0.45)
         try:
             frame = self._get_cover_frame(clip, cfg.get("time", 0.0))
-            sec, t0, t1, caps = p.load_fit()
             title = cfg.get("title") or p.title
-            img = cover_mod.render_cover(frame, aspect, title, None, sec, caps,
-                                         cfg.get("zoom", 1.0), cfg.get("offx", 0.0), cfg.get("offy", 0.0), render_scale=rs)
-            self.cover_preview.setPixmap(pil_to_qpixmap(img))
+            base = cover_mod.render_cover_base(frame, aspect, cfg.get("zoom", 1.0), cfg.get("offx", 0.0),
+                                               cfg.get("offy", 0.0), render_scale=rs)
+            lay = self._current_cover_comp_layout(aspect)
+            sprites = self._render_cover_all_sprites(lay, aspect, title)
+            self.cover_canvas.set_scene(
+                W0, H0, pil_to_qpixmap(base),
+                {k: pil_to_qpixmap(im) for k, im in sprites.items()},
+                lay,
+            )
+            self._sync_cover_comp_checks()
         except Exception as exc:
-            self.cover_preview.setText(f"预览失败：{exc}")
+            self.cover_status.setText(f"预览失败：{exc}")
 
     def _save_cover(self):
         p = self.project
@@ -1622,12 +2134,14 @@ class MainWindow(QMainWindow):
         title = cfg.get("title") or p.title
         try:
             frame = self._get_cover_frame(clip, cfg.get("time", 0.0))
-            sec, t0, t1, caps = p.load_fit()
+            lay = self._current_cover_comp_layout(aspect)
+            sprites = self._render_cover_all_sprites(lay, aspect, title)
+            overlays = [(sprites[k], lay[k]["x"], lay[k]["y"])
+                        for k in cover_mod.COVER_COMP_KEYS if lay[k].get("visible")]
             fname = f"{COVER_SAVE_PREFIX}{safe_fname(title)}_{aspect.replace(':', 'x')}.jpg"
             out = os.path.join(p.root, fname)
-            cover_mod.render_cover(frame, aspect, title, None, sec, caps,
-                                   cfg.get("zoom", 1.0), cfg.get("offx", 0.0), cfg.get("offy", 0.0),
-                                   render_scale=1.0, out_path=out)
+            cover_mod.compose_cover(frame, aspect, cfg.get("zoom", 1.0), cfg.get("offx", 0.0), cfg.get("offy", 0.0),
+                                    render_scale=1.0, overlays=overlays, out_path=out)
             self.cover_status.setText(f"已保存：{out}")
             QMessageBox.information(self, "封面已保存", f"封面已生成：\n{out}")
         except Exception as exc:
@@ -1712,6 +2226,7 @@ class MainWindow(QMainWindow):
             self._refresh_material()
         elif idx == 1:
             self._update_weather_info()
+            self._reload_presets_combo()
             self._schedule_canvas_refresh()
         elif idx == 2:
             self._refresh_cover_controls()
@@ -1821,6 +2336,11 @@ def _smoketest(argv):
         log(f"orientation={p.resolved_orientation()} fps={p.resolved_fps()} has_fit={p.has_fit}")
         w.grab().save(os.path.join(shots, "tab0.png"))
         log(f"tab0 out={p.output_path_default()}")
+        if w.bitrate_combo.findData("source") < 0:
+            ok = False
+            log("BITRATE FAIL: source option missing")
+        else:
+            log("bitrate options=" + ",".join(str(w.bitrate_combo.itemData(i)) for i in range(w.bitrate_combo.count())))
 
         # weather
         t0 = time.time()
@@ -1867,13 +2387,35 @@ def _smoketest(argv):
         wait(1800)
         w.cover_zoom.setValue(133)
         w.cover_offx.setValue(30)
-        wait(1400)
-        pm = w.cover_preview.pixmap()
-        log(f"cover preview={pm.width() if pm else 0}x{pm.height() if pm else 0} cfg={p.cover_cfg()}")
+        wait(1500)
+        bgp = w.cover_canvas.bg
+        log(f"cover preview bg={bgp.width() if bgp else 0}x{bgp.height() if bgp else 0} "
+            f"canvas={w.cover_canvas.canvas_w}x{w.cover_canvas.canvas_h} sprites={len(w.cover_canvas.sprites)} "
+            f"comp_cfg={p.cover_cfg().get('comp_layouts', {}).keys()}")
         w.grab().save(os.path.join(shots, "tab2.png"))
-        if pm is None or pm.isNull():
+        if bgp is None or bgp.isNull():
             ok = False
-            log("COVER FAIL: no preview pixmap")
+            log("COVER FAIL: no preview background")
+        # cover components: toggle 2 HUD comps on and hide the original stats bar; verify all 17 sprites exist
+        try:
+            for kk in ("pace", "weather"):
+                cb = w.cov_hud_chk.get(kk)
+                if cb is not None:
+                    cb.setChecked(True)
+            cb = w.cov_stat_chk.get("cover_stat_temp")
+            if cb is not None:
+                cb.setChecked(False)
+            wait(1000)
+            cl = w.cover_canvas.layout or {}
+            vis = [k for k in cover_mod.COVER_COMP_KEYS if cl.get(k, {}).get("visible")]
+            log(f"cover comps visible={vis} sprites={len(w.cover_canvas.sprites)}")
+            if not ("pace" in vis and "weather" in vis and "cover_stat_temp" not in vis
+                    and len(w.cover_canvas.sprites) == len(cover_mod.COVER_COMP_KEYS)):
+                ok = False
+                log("COVER COMPS FAIL: visibility toggle / sprite count")
+        except Exception as exc:
+            ok = False
+            log("COVER COMPS EXC: " + repr(exc))
 
         # render
         if do_render:

@@ -108,8 +108,8 @@ def probe_clip(path):
     ff, fp = require_ffmpeg()
     cmd = [
         fp, "-v", "error",
-        "-show_entries", "format=duration:format_tags=creation_time",
-        "-show_entries", "stream=codec_type,width,height,r_frame_rate,avg_frame_rate,codec_name,pix_fmt,color_transfer:stream_tags=rotate:stream_side_data=rotation",
+        "-show_entries", "format=duration,bit_rate:format_tags=creation_time",
+        "-show_entries", "stream=codec_type,width,height,r_frame_rate,avg_frame_rate,codec_name,pix_fmt,color_transfer,bit_rate:stream_tags=rotate:stream_side_data=rotation",
         "-of", "json", path,
     ]
     rc, out, err = run_cmd(cmd, timeout=60)
@@ -145,7 +145,26 @@ def probe_clip(path):
         disp_w, disp_h = raw_w, raw_h
     fps = _parse_fps(v.get("r_frame_rate") or v.get("avg_frame_rate"))
     trc = (v.get("color_transfer") or "").lower()
+    bitrate = 0
+    try:
+        bitrate = int(float(v.get("bit_rate") or 0))
+    except Exception:
+        bitrate = 0
+    if bitrate <= 0:
+        try:
+            fmt_br = int(float(fmt.get("bit_rate") or 0))
+        except Exception:
+            fmt_br = 0
+        audio_br = 0
+        for st in streams:
+            if st.get("codec_type") == "audio":
+                try:
+                    audio_br += int(float(st.get("bit_rate") or 0))
+                except Exception:
+                    pass
+        bitrate = max(0, fmt_br - audio_br) if fmt_br else 0
     return {
+        "bitrate": bitrate,
         "duration": dur, "creation_time": creation, "has_audio": has_audio,
         "width": raw_w, "height": raw_h, "display_width": disp_w, "display_height": disp_h,
         "rotation": rot, "orientation": "portrait" if disp_h > disp_w else "landscape",
@@ -284,7 +303,7 @@ def _encode_segment(out_path, W, H, fps, bitrate, frames_iter, total_frames,
 
 
 def render_video(fit_path, orientation, layout, weather_samples, tz_offset, clips, options,
-                 out_path, progress_cb=None, cancel=None, city=""):
+                 out_path, progress_cb=None, cancel=None, city="", native_size=None):
     """Render the whole vlog: optional firefly intro card + body clip(s) with draggable HUD.
 
     clips: [{"path","name","duration","start_ts","has_audio","fps"}]
@@ -295,12 +314,40 @@ def render_video(fit_path, orientation, layout, weather_samples, tz_offset, clip
     ff, _ = require_ffmpeg()
     if not clips:
         raise RuntimeError("项目中没有视频片段。")
-    scene = Scene(fit_path, orientation, layout, weather_samples, tz_offset, city=city)
+    scene = Scene(fit_path, orientation, layout, weather_samples, tz_offset, city=city,
+                  native_size=native_size)
     W, H = scene.W, scene.H
     fps = float(options.get("fps") or clips[0].get("fps") or 30.0)
     if fps <= 1:
         fps = 30.0
     bitrate = str(options.get("bitrate") or ("16M" if orientation == "portrait" else "20M"))
+    if bitrate.strip().lower() in ("source", "src", "original"):
+        # follow the source clip's own video bitrate (no manual number needed)
+        src_bps = 0
+        for c in clips:
+            try:
+                src_bps = max(src_bps, int(c.get("bitrate") or 0))
+            except Exception:
+                pass
+        if src_bps >= 100000:
+            bitrate = str(int(src_bps))
+        else:
+            bitrate = "16M" if orientation == "portrait" else "20M"
+    elif native_size:
+        # follow source resolution: scale the target bitrate by sqrt(pixel ratio) (4K ≈ ×2)
+        try:
+            raw = bitrate.strip().upper()
+            mult = 1.0
+            if raw.endswith("K"):
+                mult = 1.0 / 1000.0
+                num = float(raw[:-1]) * mult
+            else:
+                num = float(raw.replace("MBPS", "").replace("M", ""))
+            design_px = float(scene.design_w * scene.design_h)
+            factor = max(1.0, math.sqrt((W * H) / design_px))
+            bitrate = f"{max(1, int(round(num * factor)))}M"
+        except Exception:
+            pass
     gain_db = float(options.get("gain_db", 0.0))
     intro_sec = float(options.get("intro_seconds", 3.5)) if options.get("intro_card") else 0.0
     intro_sec = max(0.0, min(8.0, intro_sec))
@@ -324,6 +371,14 @@ def render_video(fit_path, orientation, layout, weather_samples, tz_offset, clip
             if kind == "intro":
                 label = f"轨迹开场卡 {intro_sec:.1f}s"
                 frames = scene.card_frames(intro_sec, fps)
+                if (W, H) != (scene.design_w, scene.design_h):
+                    _base_frames = frames
+
+                    def frames_native(_src=_base_frames, _W=W, _H=H):
+                        for _f in _src:
+                            yield _f.resize((_W, _H), Image.Resampling.LANCZOS)
+
+                    frames = frames_native()
                 dur = intro_sec
                 counter = {"n": 0}
 
@@ -367,7 +422,15 @@ def render_video(fit_path, orientation, layout, weather_samples, tz_offset, clip
         if len(segs) == 1:
             if os.path.exists(out_abs):
                 os.remove(out_abs)
-            os.replace(segs[0], out_abs)
+            try:
+                os.replace(segs[0], out_abs)
+            except OSError:
+                # os.replace fails with WinError 17 when temp dir (C:) and output (D:/E:) are on different drives
+                shutil.copyfile(segs[0], out_abs)
+                try:
+                    os.remove(segs[0])
+                except OSError:
+                    pass
         else:
             list_path = os.path.join(workdir, "concat.txt")
             with open(list_path, "w", encoding="utf-8") as f:

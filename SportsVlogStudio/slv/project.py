@@ -7,7 +7,7 @@ import time
 
 from . import components as C
 from . import weather as wx
-from .fitcore import load_fit_records
+from .fitcore import app_data_dir, load_fit_records
 from . import video as vid
 
 PROJECT_FILE = "project.json"
@@ -23,6 +23,52 @@ def default_workspace():
     d = os.path.join(home, "SportsVlogStudio")
     os.makedirs(d, exist_ok=True)
     return d
+
+
+PRESETS_FILE = "layout_presets.json"
+
+
+def layout_presets_path():
+    """Named layout presets are stored per Windows user (shared across projects)."""
+    return os.path.join(app_data_dir(), PRESETS_FILE)
+
+
+def load_layout_presets():
+    """Load saved layout presets: [{"name", "orientation", "layout", "saved_at"}]. Corrupt files -> []."""
+    path = layout_presets_path()
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return []
+    items = data.get("presets") if isinstance(data, dict) else data
+    out = []
+    if isinstance(items, list):
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            name = str(it.get("name") or "").strip()
+            ori = it.get("orientation")
+            lay = it.get("layout")
+            if not name or ori not in ("portrait", "landscape") or not isinstance(lay, dict):
+                continue
+            try:
+                saved_at = float(it.get("saved_at") or 0)
+            except Exception:
+                saved_at = 0.0
+            out.append({"name": name, "orientation": ori, "layout": lay, "saved_at": saved_at})
+    return out
+
+
+def save_layout_presets(presets):
+    path = layout_presets_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"version": 1, "presets": list(presets or [])}, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
 
 
 def _safe_name(name):
@@ -132,6 +178,8 @@ class Project:
         c.setdefault("offy", 0.0)
         c.setdefault("title", d.get("title", ""))
         c.setdefault("aspect", "9:16")
+        if not isinstance(c.get("comp_layouts"), dict):
+            c["comp_layouts"] = {}
 
     def save(self):
         os.makedirs(self.root, exist_ok=True)
@@ -226,6 +274,7 @@ class Project:
                 "name": name, "path": path, "duration": meta["duration"], "fps": meta["fps"],
                 "orientation": meta["orientation"], "width": meta["display_width"],
                 "height": meta["display_height"], "has_audio": meta["has_audio"],
+                "bitrate": int(meta.get("bitrate") or 0),
                 "start_ts": start_ts if start_ts is not None else 0.0, "ts_source": src,
             })
         self._clip_cache = out
@@ -240,6 +289,24 @@ class Project:
             pc = sum(1 for c in clips if c.get("orientation") == "portrait")
             return "portrait" if pc * 2 >= len(clips) else "landscape"
         return "portrait"
+
+    def native_output_size(self):
+        """(W, H) of the source video when orientation == 'native' (follow original resolution)."""
+        if self.data.get("orientation") != "native":
+            return None
+        clips = self.clip_infos()
+        if not clips:
+            return None
+        ori = self.resolved_orientation()
+        cand = [c for c in clips if c.get("orientation") == ori and c.get("width") and c.get("height")] or clips
+        if not cand:
+            return None
+        w, h = int(cand[0]["width"]), int(cand[0]["height"])
+        w -= w % 2
+        h -= h % 2
+        if w < 64 or h < 64:
+            return None
+        return w, h
 
     def resolved_fps(self):
         clips = self.clip_infos()
@@ -413,6 +480,7 @@ class Project:
             "city": self.weather_city(),
             "tz_offset": float(self.data["options"].get("tz_offset", 8.0)),
             "clips": [dict(c) for c in self.clip_infos()],
+            "native_size": self.native_output_size(),
             "options": dict(self.data["options"], fps=self.resolved_fps()),
             "title": self.title,
         }

@@ -18,6 +18,7 @@ COMPONENTS = [
     ("distance", "距离", "当前累计距离 km"),
     ("pace", "配速", "当前配速 /km"),
     ("hr", "心率", "实时心率 bpm"),
+    ("cadence", "步频", "实时步频 Spm（来自 FIT）"),
     ("power", "功率 / 步频", "功率 W（无功率计则显示步频）"),
     ("elevation", "海拔", "海拔 m + 高度条"),
     ("slope", "坡度", "当前坡度 % + 坡度计"),
@@ -40,6 +41,7 @@ DEFAULT_LAYOUTS = {
         "hr": {"x": 48, "y": 398, "scale": 1.0, "visible": True},
         "power": {"x": 48, "y": 522, "scale": 1.0, "visible": True},
         "timestamp": {"x": 48, "y": 650, "scale": 1.0, "visible": True},
+        "cadence": {"x": 48, "y": 880, "scale": 1.0, "visible": True},
         "elevation": {"x": 920, "y": 150, "scale": 1.0, "visible": True},
         "slope": {"x": 920, "y": 252, "scale": 1.0, "visible": True},
         "temp": {"x": 928, "y": 354, "scale": 1.0, "visible": True},
@@ -53,6 +55,7 @@ DEFAULT_LAYOUTS = {
         "hr": {"x": 70, "y": 418, "scale": 1.0, "visible": True},
         "power": {"x": 70, "y": 542, "scale": 1.0, "visible": True},
         "timestamp": {"x": 70, "y": 672, "scale": 1.0, "visible": True},
+        "cadence": {"x": 70, "y": 905, "scale": 1.0, "visible": True},
         "elevation": {"x": 1755, "y": 170, "scale": 1.0, "visible": True},
         "slope": {"x": 1755, "y": 272, "scale": 1.0, "visible": True},
         "temp": {"x": 1765, "y": 374, "scale": 1.0, "visible": True},
@@ -178,15 +181,16 @@ def timestamp_sprite(text, scale=1.0):
     return img
 
 
-def totaldist_sprite(cur_km, total_km, scale=1.0):
+def totaldist_sprite(cur_km, total_km, scale=1.0, unit="km"):
     """Progress bar with fixed endpoints ("0.00km" -> total km) and a live marker + live distance bubble."""
     s = max(0.2, scale)
     W, H = int(round(TOTALDIST_W * s)), int(round(TOTALDIST_H * s))
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     f_live = load_font(26 * s)
-    f_live_u = load_font(16 * s)
-    f_end = load_font(18 * s)
+    _unit_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in str(unit))
+    f_live_u = load_cn_font(16 * s, bold=False) if _unit_cjk else load_font(16 * s)
+    f_end = load_cn_font(18 * s, bold=False) if _unit_cjk else load_font(18 * s)
     d0 = _dummy_draw()
     pad = int(round(5 * s))
     bw = W - 2 * pad
@@ -218,7 +222,7 @@ def totaldist_sprite(cur_km, total_km, scale=1.0):
     d.ellipse((mx - mr * 0.36, my - mr * 0.36, mx + mr * 0.36, my + mr * 0.36), fill=(79, 244, 210, 255))
 
     # live distance bubble above the marker
-    live_txt, live_unit = f"{cur_km:.2f}", "km"
+    live_txt, live_unit = f"{cur_km:.2f}", unit
     lb = _bbox(d0, live_txt, f_live)
     ub = _bbox(d0, live_unit, f_live_u)
     lw, uw = lb[2] - lb[0], ub[2] - ub[0]
@@ -240,8 +244,8 @@ def totaldist_sprite(cur_km, total_km, scale=1.0):
 
     # fixed endpoints: 0.00km at start, total distance at end
     y_lbl = by1 + 6 * s
-    start_txt = "0.00km"
-    end_txt = f"{total_km:.2f}km"
+    start_txt = f"0.00{unit}"
+    end_txt = f"{total_km:.2f}{unit}"
     draw_shadow_text(d, (pad, y_lbl), start_txt, f_end, fill=(222, 234, 234, 235), anchor="la")
     eb = _bbox(d0, end_txt, f_end)
     ew = eb[2] - eb[0]
