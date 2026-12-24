@@ -19,6 +19,7 @@ android.ndk_api = 26
 android.archs = arm64-v8a
 android.allow_backup = True
 android.gradle_dependencies = androidx.documentfile:documentfile:1.0.1
+android.add_libs_arm64_v8a = libs/arm64-v8a/*.so
 android.manifest.intent_filters =
 
 [buildozer]

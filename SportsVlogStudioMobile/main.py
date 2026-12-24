@@ -76,16 +76,42 @@ class SportsVlogMobileApp(App):
         self.mfa_event = None
         self.mfa_answer = ""
         self.is_android = platform == "android"
+        self._asset_fonts = []
         if self.is_android:
             try:
-                from kivy.resources import resource_add_path, resource_find
-                resource_add_path(os.path.join(os.environ.get("ANDROID_APP_PATH", ""), "assets"))
-                self.cjk_font = resource_find("NotoSansSC.ttf") or "DroidSansFallback"
+                fp = self._find_asset("NotoSansSC.ttf")
+                if fp:
+                    self.cjk_font = fp
+                    self._asset_fonts = [fp]
+                else:
+                    self.cjk_font = "DroidSansFallback"
             except Exception:
                 self.cjk_font = "DroidSansFallback"
         else:
             self.cjk_font = "SimHei"
         self.cfg_path = os.path.join(self.user_data_dir, "config.json")
+
+    def _find_asset(self, name):
+        """Locate a bundled asset (fonts etc.) on Android and desktop."""
+        cands = []
+        for env in ("ANDROID_APP_PATH", "ANDROID_PRIVATE", "ANDROID_UNPACK"):
+            b = os.environ.get(env)
+            if b:
+                cands += [os.path.join(b, name), os.path.join(b, "assets", name),
+                          os.path.join(b, "app", "assets", name)]
+        here = os.path.dirname(os.path.abspath(__file__))
+        cands += [os.path.join(here, "assets", name), os.path.join(here, name)]
+        for p in sys.path:
+            if p:
+                cands += [os.path.join(p, "assets", name), os.path.join(p, name)]
+        try:
+            cands.append(os.path.join(os.getcwd(), "assets", name))
+        except Exception:
+            pass
+        for c in cands:
+            if c and os.path.isfile(c):
+                return c
+        return ""
 
     # ------------------------------------------------------------------ lifecycle
     def build(self):
@@ -93,6 +119,9 @@ class SportsVlogMobileApp(App):
         data_dir = self.user_data_dir
         os.makedirs(data_dir, exist_ok=True)
         fitcore.app_data_dir = pj.app_data_dir = gm.app_data_dir = lambda: data_dir
+        for fp in getattr(self, "_asset_fonts", []):
+            if fp and fp not in fitcore.EXTRA_CN_FONTS:
+                fitcore.EXTRA_CN_FONTS.insert(0, fp)
 
         Builder.load_file(KV_FILE)
         root = Factory.RootWidget()
@@ -146,6 +175,48 @@ class SportsVlogMobileApp(App):
 
     def go_back(self):
         self._on_key(Window, 27, 0, "", [])
+
+    # ------------------------------------------------------------------ gallery export
+    def _export_to_gallery(self, path, is_video):
+        """Copy a finished file into the shared Movies/Pictures collection (Android)."""
+        if not self.is_android or not path or not os.path.isfile(path):
+            return ""
+        try:
+            from jnius import autoclass
+            act = autoclass("org.kivy.android.PythonActivity").mActivity
+            cr = act.getContentResolver()
+            MediaStore = autoclass("android.provider.MediaStore")
+            ContentValues = autoclass("android.content.ContentValues")
+            Environment = autoclass("android.os.Environment")
+            vals = ContentValues()
+            name = os.path.basename(path)
+            if is_video:
+                col = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                mime = "video/mp4"
+                rel = str(Environment.DIRECTORY_MOVIES) + "/SportsVlogStudio"
+            else:
+                col = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                mime = "image/jpeg"
+                rel = str(Environment.DIRECTORY_PICTURES) + "/SportsVlogStudio"
+            vals.put("_display_name", name)
+            vals.put("mime_type", mime)
+            vals.put("relative_path", rel)
+            uri = cr.insert(col, vals)
+            if uri is None:
+                return ""
+            pfd = cr.openFileDescriptor(uri, "w")
+            fd = pfd.getFd()
+            with open(path, "rb") as src, os.fdopen(os.dup(fd), "wb") as out:
+                shutil.copyfileobj(src, out, 1024 * 1024)
+                out.flush()
+            try:
+                pfd.close()
+            except Exception:
+                pass
+            return f"相册 {rel}/{name}"
+        except Exception:
+            traceback.print_exc()
+            return ""
 
     # ------------------------------------------------------------------ config / toast / threads
     def load_cfg(self):
@@ -583,18 +654,22 @@ class SportsVlogMobileApp(App):
             Clock.schedule_once(lambda dt: self._render_progress(done, total, label), 0)
 
         def job():
-            return vid.render_video(snap["fit_path"], snap["orientation"], snap["layout"],
-                                    snap["weather_samples"], snap["tz_offset"], snap["clips"],
-                                    snap["options"], out, progress_cb=progress, cancel=cancel,
-                                    city=snap.get("city", ""), native_size=snap.get("native_size"))
+            res = vid.render_video(snap["fit_path"], snap["orientation"], snap["layout"],
+                                   snap["weather_samples"], snap["tz_offset"], snap["clips"],
+                                   snap["options"], out, progress_cb=progress, cancel=cancel,
+                                   city=snap.get("city", ""), native_size=snap.get("native_size"))
+            saved = self._export_to_gallery(res, True) if res else ""
+            return res, saved
 
         def done(res, err):
             self.root.ids.render_btn.disabled = False
             self.root.ids.cancel_btn.disabled = True
             if not err and res:
+                path, saved = res
                 self.root.ids.render_bar.value = 100
-                self.set_status("render_status", f"完成：{res}")
-                self.toast(f"成片已保存：\n{res}", "渲染完成")
+                self.set_status("render_status", f"完成：{saved or path}")
+                msg = f"成片已保存：\n{saved or path}" if saved else f"成片已保存：\n{path}"
+                self.toast(msg, "渲染完成")
             else:
                 self.set_status("render_status", "渲染已结束")
         self.run_bg(job, done)
@@ -1154,11 +1229,13 @@ class SportsVlogMobileApp(App):
             out = os.path.join(p.root, fname)
             cv.compose_cover(frame, aspect, cfg["zoom"], cfg["offx"], cfg["offy"],
                              render_scale=1.0, overlays=overlays, out_path=out)
-            return out
+            saved = self._export_to_gallery(out, False)
+            return out, saved
         def done(res, err):
             if res:
-                self.set_status("cover_status", f"已保存：{res}")
-                self.toast(f"封面已保存：\n{res}", "完成")
+                path, saved = res
+                self.set_status("cover_status", f"已保存：{saved or path}")
+                self.toast(f"封面已保存：\n{saved or path}", "完成")
         self.run_bg(job, done)
 
 

@@ -41,11 +41,36 @@ def _app_dirs():
     return dirs
 
 
+def _is_android():
+    return (sys.platform == "android" or os.environ.get("ANDROID_ARGUMENT")
+            or os.environ.get("ANDROID_PRIVATE"))
+
+
+def _android_native_dir():
+    try:
+        from jnius import autoclass
+        act = autoclass("org.kivy.android.PythonActivity").mActivity
+        return str(act.getApplicationInfo().nativeLibraryDir)
+    except Exception:
+        return ""
+
+
 def find_ffmpeg(refresh=False):
     """Locate ffmpeg/ffprobe; returns (ffmpeg_path, ffprobe_path) or (None, None)."""
     global FFMPEG, FFPROBE
     if FFMPEG and not refresh and os.path.exists(FFMPEG):
         return FFMPEG, FFPROBE
+
+    if _is_android():
+        # Android binaries shipped as jniLibs (libffmpeg.so / libffprobe.so); the
+        # system extracts them to the readable+executable nativeLibraryDir.
+        nd = _android_native_dir()
+        if nd:
+            ff = os.path.join(nd, "libffmpeg.so")
+            fp = os.path.join(nd, "libffprobe.so")
+            if os.path.exists(ff) and os.path.exists(fp):
+                FFMPEG, FFPROBE = ff, fp
+                return FFMPEG, FFPROBE
 
     cands = []
     envp = os.environ.get("SPORTSVLOG_FFMPEG")

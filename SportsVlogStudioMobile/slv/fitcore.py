@@ -19,6 +19,9 @@ EN_FONT_CANDIDATES = [
     "C:/Windows/Fonts/arialbd.ttf",
     "/System/Library/Fonts/SFNS.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/system/fonts/RobotoCondensed-Bold.ttf",
+    "/system/fonts/Roboto-Bold.ttf",
+    "/system/fonts/Roboto-Regular.ttf",
 ]
 CN_FONT_CANDIDATES = [
     ("C:/Windows/Fonts/msyhbd.ttc", 0),
@@ -26,7 +29,13 @@ CN_FONT_CANDIDATES = [
     ("C:/Windows/Fonts/simhei.ttf", 0),
     ("/System/Library/Fonts/Hiragino Sans GB.ttc", 2),
     ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 0),
+    ("/system/fonts/NotoSansCJK-Bold.ttc", 0),
+    ("/system/fonts/NotoSansCJK-Regular.ttc", 0),
 ]
+
+# Runtime-injected font files (filled by the Android bootstrap with bundled assets).
+EXTRA_CN_FONTS = []
+EXTRA_EN_FONTS = []
 
 _FONT_CACHE = {}
 
@@ -41,7 +50,7 @@ def load_font(size):
     key = ("en", size)
     if key in _FONT_CACHE:
         return _FONT_CACHE[key]
-    cands = [os.path.join(_fonts_dir(), "arialbd.ttf"), os.path.join(_fonts_dir(), "arial.ttf")] + EN_FONT_CANDIDATES
+    cands = list(EXTRA_EN_FONTS) + [os.path.join(_fonts_dir(), "arialbd.ttf"), os.path.join(_fonts_dir(), "arial.ttf")] + EN_FONT_CANDIDATES
     font = None
     for p in cands:
         if os.path.exists(p):
@@ -65,7 +74,7 @@ def load_cn_font(size, bold=True):
     if key in _FONT_CACHE:
         return _FONT_CACHE[key]
     fd = _fonts_dir()
-    cands = [(os.path.join(fd, "msyhbd.ttc"), 0), (os.path.join(fd, "msyh.ttc"), 0),
+    cands = [(p, 0) for p in EXTRA_CN_FONTS] + [(os.path.join(fd, "msyhbd.ttc"), 0), (os.path.join(fd, "msyh.ttc"), 0),
              (os.path.join(fd, "simhei.ttf"), 0)] + CN_FONT_CANDIDATES
     font = None
     for p, idx in cands:

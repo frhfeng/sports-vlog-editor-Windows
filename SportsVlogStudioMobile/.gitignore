@@ -8,3 +8,5 @@ _ci_logs/
 _ci_logs.zip
 apk/
 _ci_status.txt
+libs/
+out_libs/
