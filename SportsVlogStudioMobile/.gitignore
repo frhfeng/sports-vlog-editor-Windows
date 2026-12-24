@@ -1,0 +1,10 @@
+bin/
+.buildozer/
+__pycache__/
+*.pyc
+*.xz
+tools/ubuntu-root.tar.xz
+_ci_logs/
+_ci_logs.zip
+apk/
+_ci_status.txt
