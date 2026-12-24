@@ -1,0 +1,1166 @@
+"""Sports Vlog Studio — Kivy mobile port (Android / Windows desktop).
+
+Reuses the full Python engine from slv/ (FIT, weather, HUD components, summary metrics,
+FFmpeg render, cover, Garmin, layout presets) and replaces the PySide6 GUI with a
+single-column, touch-first Kivy interface.
+"""
+
+import json
+import os
+import shutil
+import sys
+import threading
+import time
+import traceback
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from kivy.app import App
+from kivy.clock import Clock
+from kivy.core.window import Window
+from kivy.factory import Factory
+from kivy.lang import Builder
+from kivy.metrics import dp
+from kivy.properties import BooleanProperty, NumericProperty, StringProperty
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.button import Button
+from kivy.uix.checkbox import CheckBox
+from kivy.uix.label import Label
+from kivy.uix.popup import Popup
+from kivy.uix.textinput import TextInput
+from kivy.utils import platform
+
+from hud_canvas import HUDTouchCanvas
+from slv import components as C
+from slv import cover as cv
+from slv import fitcore
+from slv import garmin as gm
+from slv import overlay
+from slv import project as pj
+from slv import summary as sm
+from slv import video as vid
+from slv import weather as wx
+
+try:
+    from plyer import filechooser
+except Exception:
+    filechooser = None
+
+KV_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.kv")
+ORIENT_MAP = {"自动（按视频方向）": "auto", "竖屏 9:16": "portrait",
+              "横屏 16:9": "landscape", "跟随原视频分辨率": "native"}
+ORIENT_REV = {v: k for k, v in ORIENT_MAP.items()}
+BITRATE_MAP = {"8M（约 8 Mbps）": "8M", "12M（约 12 Mbps）": "12M",
+               "16M（约 16 Mbps）": "16M", "20M（约 20 Mbps）": "20M",
+               "原视频码率（跟随源视频）": "source"}
+BITRATE_REV = {v: k for k, v in BITRATE_MAP.items()}
+
+
+class SportsVlogMobileApp(App):
+    top_safe = NumericProperty(0)
+    bottom_safe = NumericProperty(0)
+    cjk_font = StringProperty("SimHei")
+    is_android = BooleanProperty(False)
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.project = None
+        self.layout_scene = None
+        self.layout_scene_key = None
+        self.layout_state = None
+        self.cover_base_cache = (None, None)
+        self.layout_canvas = None
+        self.cover_canvas = None
+        self.render_cancel = None
+        self.popups = []
+        self.mfa_event = None
+        self.mfa_answer = ""
+        self.is_android = platform == "android"
+        if self.is_android:
+            try:
+                from kivy.resources import resource_add_path, resource_find
+                resource_add_path(os.path.join(os.environ.get("ANDROID_APP_PATH", ""), "assets"))
+                self.cjk_font = resource_find("NotoSansSC.ttf") or "DroidSansFallback"
+            except Exception:
+                self.cjk_font = "DroidSansFallback"
+        else:
+            self.cjk_font = "SimHei"
+        self.cfg_path = os.path.join(self.user_data_dir, "config.json")
+
+    # ------------------------------------------------------------------ lifecycle
+    def build(self):
+        # redirect app-data to Android private storage before project/weather/garmin use it
+        data_dir = self.user_data_dir
+        os.makedirs(data_dir, exist_ok=True)
+        fitcore.app_data_dir = pj.app_data_dir = gm.app_data_dir = lambda: data_dir
+
+        Builder.load_file(KV_FILE)
+        root = Factory.RootWidget()
+        # merge ids from every screen into root.ids for simple access
+        for scr in root.ids.sm.screens:
+            for key, widget in scr.ids.items():
+                root.ids[key] = widget
+        self.layout_canvas = HUDTouchCanvas(root.ids.layout_canvas_host)
+        self.cover_canvas = HUDTouchCanvas(root.ids.cover_canvas_host)
+        self._bind_canvas("layout", self.layout_canvas)
+        self._bind_canvas("cover", self.cover_canvas)
+        Window.bind(on_keyboard=self._on_key)
+        self._detect_safe_area()
+        Clock.schedule_once(lambda dt: self._startup(), 0.4)
+        return root
+
+    def _detect_safe_area(self):
+        if not self.is_android:
+            return
+
+        def job(dt):
+            try:
+                from jnius import autoclass
+                act = autoclass("org.kivy.android.PythonActivity").mActivity
+                insets = act.getWindow().getDecorView().getRootWindowInsets()
+                cutout = insets.getDisplayCutout() if hasattr(insets, "getDisplayCutout") else None
+                density = act.getResources().getDisplayMetrics().density or 1.0
+                tp = (cutout.getSafeInsetTop() if cutout else 0) / density
+                bt = (cutout.getSafeInsetBottom() if cutout else 0) / density
+                self.top_safe = dp(tp + 6)
+                self.bottom_safe = dp(bt + 6)
+            except Exception:
+                self.top_safe = dp(6)
+                self.bottom_safe = dp(6)
+
+        Clock.schedule_once(job, 0.6)
+
+    def _on_key(self, window, key, scancode, codepoint, modifier):
+        if key != 27:
+            return False
+        if self.popups:
+            self.popups[-1].dismiss()
+            return True
+        sm = self.root.ids.sm
+        if sm.current != "welcome":
+            sm.current = "welcome"
+            self.refresh_welcome()
+            return True
+        self.stop()
+        return True
+
+    def go_back(self):
+        self._on_key(Window, 27, 0, "", [])
+
+    # ------------------------------------------------------------------ config / toast / threads
+    def load_cfg(self):
+        try:
+            with open(self.cfg_path, encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+
+    def save_cfg(self, cfg):
+        try:
+            with open(self.cfg_path, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
+    def set_status(self, widget_id, text):
+        try:
+            self.root.ids[widget_id].text = str(text)
+        except Exception:
+            pass
+
+    def toast(self, text, title="提示"):
+        def job(dt):
+            box = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(10))
+            from kivy.uix.scrollview import ScrollView
+            sc = ScrollView(size_hint_y=1)
+            lbl = Factory.MDLabel(text=str(text)[:600], size_hint_y=None, height=dp(160))
+            lbl.bind(texture_size=lambda inst, val: setattr(inst, "height", max(dp(60), val[1] + dp(12))))
+            sc.add_widget(lbl)
+            box.add_widget(sc)
+            btn = Factory.MDPrimary(text="确定", size_hint_y=None, height=dp(44))
+            box.add_widget(btn)
+            pop = self.popup(title, box, (dp(360), dp(260)))
+            btn.bind(on_press=lambda *a: pop.dismiss())
+        Clock.schedule_once(job, 0)
+
+    def popup(self, title, content, size=None):
+        pop = Popup(title=title, content=content, size_hint=(None, None),
+                    size=size or (dp(360), dp(280)), background_color=(0.06, 0.11, 0.18, 1))
+        pop.bind(on_dismiss=lambda inst: self.popups.remove(inst) if inst in self.popups else None)
+        self.popups.append(pop)
+        pop.open()
+        return pop
+
+    def input_dialog(self, title, hint, default="", on_ok=None):
+        box = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(10))
+        ti = Factory.MDInput(text=default or "", hint_text=hint)
+        box.add_widget(ti)
+        row = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(8))
+        b_ok = Factory.MDPrimary(text="确定")
+        b_no = Factory.MDButton(text="取消")
+        row.add_widget(b_ok); row.add_widget(b_no)
+        box.add_widget(row)
+        pop = self.popup(title, box, (dp(360), dp(190)))
+        b_ok.bind(on_press=lambda *a: (pop.dismiss(), on_ok(ti.text.strip()) if on_ok else None))
+        b_no.bind(on_press=lambda *a: pop.dismiss())
+        Clock.schedule_once(lambda dt: setattr(ti, "focus", True), 0.1)
+        return pop
+
+    def confirm_dialog(self, title, message, on_yes):
+        box = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(10))
+        box.add_widget(Factory.MDLabel(text=message, size_hint_y=None, height=dp(90)))
+        row = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(8))
+        b_yes = Factory.MDPrimary(text="确定")
+        b_no = Factory.MDButton(text="取消")
+        row.add_widget(b_yes); row.add_widget(b_no)
+        box.add_widget(row)
+        pop = self.popup(title, box, (dp(340), dp(200)))
+        b_yes.bind(on_press=lambda *a: (pop.dismiss(), on_yes()))
+        b_no.bind(on_press=lambda *a: pop.dismiss())
+        return pop
+
+    def run_bg(self, fn, done=None, busy_status=None):
+        def worker():
+            try:
+                res = fn()
+                Clock.schedule_once(lambda dt: self._bg_done(done, res, None), 0)
+            except Exception as exc:
+                err = exc
+                Clock.schedule_once(lambda dt, e=err: self._bg_done(done, None, e), 0)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _bg_done(self, done, res, err):
+        if err is not None:
+            self.toast(f"操作失败：{err}", "错误")
+        if done:
+            try:
+                done(res, err)
+            except Exception:
+                traceback.print_exc()
+
+    def _startup(self):
+        cfg = self.load_cfg()
+        last = cfg.get("last_project")
+        if last and os.path.isdir(last):
+            try:
+                self.load_project(pj.Project.open(last))
+            except Exception:
+                self.root.ids.sm.current = "welcome"
+        else:
+            self.root.ids.sm.current = "welcome"
+        self.refresh_welcome()
+
+    def refresh_welcome(self):
+        cfg = self.load_cfg()
+        last = cfg.get("last_project")
+        self.root.ids.welcome_status.text = f"最近项目：{last}" if last else "还没有项目，点上方新建。"
+
+    # ------------------------------------------------------------------ project
+    def projects_root(self):
+        d = os.path.join(self.user_data_dir, "projects")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def new_project_dialog(self):
+        self.input_dialog("新建项目", "输入项目标题", on_ok=lambda name: self._create_project(name))
+
+    def _create_project(self, name):
+        if not name:
+            return
+        try:
+            p = pj.Project.create(self.projects_root(), name)
+            self.load_project(p)
+        except Exception as exc:
+            self.toast(str(exc))
+
+    def open_project_dialog(self):
+        self.input_dialog("打开项目", "输入项目文件夹完整路径", on_ok=self._open_project_path)
+
+    def _open_project_path(self, path):
+        if not path or not os.path.isdir(path):
+            self.toast("文件夹不存在")
+            return
+        try:
+            self.load_project(pj.Project.open(path))
+        except Exception as exc:
+            self.toast(str(exc))
+
+    def open_project_menu(self):
+        box = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(8))
+        for label, cb in [("新建项目", lambda *a: (pop.dismiss(), self.new_project_dialog())),
+                          ("打开项目", lambda *a: (pop.dismiss(), self.open_project_dialog())),
+                          ("返回欢迎页", lambda *a: (pop.dismiss(), setattr(self.root.ids.sm, "current", "welcome")))]:
+            b = Factory.MDButton(text=label)
+            b.bind(on_press=cb)
+            box.add_widget(b)
+        pop = self.popup("项目管理", box, (dp(300), dp(230)))
+
+    def load_project(self, project):
+        self.project = project
+        self.layout_scene = None
+        self.layout_scene_key = None
+        self.cover_base_cache = (None, None)
+        cfg = self.load_cfg()
+        cfg["last_project"] = project.root
+        self.save_cfg(cfg)
+        self.root.ids.sm.current = "material"
+        self.refresh_material()
+        self.refresh_layout()
+        self.refresh_cover()
+        if project.has_fit and not project.weather_samples():
+            self.fetch_weather(False)
+
+    def update_title(self, text):
+        if self.project and text.strip():
+            self.project.set_title(text.strip())
+            self.refresh_material()
+
+    def refresh_material(self):
+        p = self.project
+        if not p:
+            return
+        self.root.ids.title_input.text = p.title
+        box = self.root.ids.clip_list_box
+        box.clear_widgets()
+        for c in p.clip_infos():
+            row = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
+            row.add_widget(Factory.MDLabel(text=f"{c['name']} · {c['duration']:.1f}s", size_hint_x=1))
+            b = Factory.MDButton(text="移除", size_hint_x=None, width=dp(70))
+            b.bind(on_press=lambda *a, name=c["name"]: self.remove_clip(name))
+            row.add_widget(b)
+            box.add_widget(row)
+        if p.has_fit:
+            try:
+                fs = p.fit_summary()
+                self.root.ids.fit_summary.text = (
+                    f"{fs['distance_km']:.2f} 公里 · 配速 {fs['pace']} · 心率 {fs['hr'] or '--'} · "
+                    f"步频 {fs['cadence'] or '--'} · 功率 {fs['power'] or '--'}W · {fs['date_local']}")
+            except Exception as exc:
+                self.root.ids.fit_summary.text = f"FIT 读取失败：{exc}"
+        else:
+            self.root.ids.fit_summary.text = "尚未导入 FIT 数据"
+        self.root.ids.orient_spinner.text = ORIENT_REV.get(p.data.get("orientation", "auto"), ORIENT_MAP["自动（按视频方向）"])
+        opt = p.options()
+        self.root.ids.bitrate_spinner.text = BITRATE_REV.get(opt.get("bitrate", "16M"), BITRATE_REV["16M"])
+        self.root.ids.intro_chk.active = bool(opt.get("intro_card", True))
+        self.root.ids.intro_slider.value = float(opt.get("intro_seconds", 3.5))
+        self.root.ids.desniff_chk.active = bool(opt.get("desniff", True))
+        self.root.ids.gain_slider.value = float(opt.get("gain_db", 6.0))
+
+    def remove_clip(self, name):
+        if self.project:
+            self.project.remove_clip(name)
+            self.refresh_material(); self.refresh_layout(); self.refresh_cover()
+
+    # ------------------------------------------------------------------ file picking
+    def _resolve_android_uri(self, uri):
+        if not str(uri).startswith("content://"):
+            return uri
+        try:
+            from jnius import autoclass
+            act = autoclass("org.kivy.android.PythonActivity").mActivity
+            cr = act.getContentResolver()
+            u = autoclass("android.net.Uri").parse(str(uri))
+            col = autoclass("android.provider.MediaStore$MediaStore$Files$FileColumns" if False else "android.provider.OpenableColumns")
+            cursor = cr.query(u, None, None, None, None)
+            name = "import_file"
+            if cursor:
+                try:
+                    if cursor.moveToFirst():
+                        idx = cursor.getColumnIndex(col.DISPLAY_NAME)
+                        if idx >= 0:
+                            name = cursor.getString(idx) or name
+                finally:
+                    cursor.close()
+            pfd = cr.openFileDescriptor(u, "r")
+            dst = os.path.join(self.user_data_dir, "cache", name)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with os.fdopen(os.dup(pfd.getFd()), "rb") as src, open(dst, "wb") as out:
+                shutil.copyfileobj(src, out)
+            return dst
+        except Exception as exc:
+            raise RuntimeError(f"无法读取所选文件：{exc}")
+
+    def pick_paths(self, multiple=True, fit=False):
+        if filechooser is None:
+            return []
+        try:
+            kw = {"multiple": multiple}
+            if fit:
+                kw["filters"] = [["FIT 文件", "*.fit"]]
+            else:
+                kw["filters"] = [["视频文件", "*.mp4", "*.mov"]]
+            sel = filechooser.open_file(**kw) or []
+            if isinstance(sel, str):
+                sel = [sel]
+            return [self._resolve_android_uri(u) for u in sel]
+        except Exception as exc:
+            self.toast(f"选择文件失败：{exc}", "错误")
+            return []
+
+    def pick_clips(self):
+        paths = self.pick_paths(multiple=True, fit=False)
+        if paths:
+            self.root.ids.clip_path_input.text = paths[0]
+            self._add_clips(paths)
+
+    def add_clip_from_input(self):
+        path = self.root.ids.clip_path_input.text.strip()
+        if path and os.path.exists(path):
+            self._add_clips([path])
+        else:
+            self.toast("请输入已存在的视频路径，或点「选文件」选择")
+
+    def _add_clips(self, paths):
+        if not self.project:
+            self.toast("请先新建或打开项目")
+            return
+        try:
+            self.project.add_clips(paths)
+            self.refresh_material(); self.refresh_layout(); self.refresh_cover()
+            self.toast(f"已添加 {len(paths)} 个视频片段")
+        except Exception as exc:
+            self.toast(str(exc))
+
+    def pick_fit(self):
+        paths = self.pick_paths(multiple=False, fit=True)
+        if paths:
+            self.root.ids.fit_path_input.text = paths[0]
+            self._import_fit(paths[0])
+
+    def import_fit_from_input(self):
+        path = self.root.ids.fit_path_input.text.strip()
+        if path and os.path.exists(path):
+            self._import_fit(path)
+        else:
+            self.toast("请输入已存在的 .fit 路径，或点「选文件」选择")
+
+    def _import_fit(self, path):
+        if not self.project:
+            self.toast("请先新建或打开项目")
+            return
+        try:
+            self.project.set_fit(path)
+            self.project.load_fit()
+            self.refresh_material(); self.refresh_layout(); self.refresh_cover()
+            self.fetch_weather(False)
+            self.toast("FIT 导入成功，正在获取天气")
+        except Exception as exc:
+            self.project.data["fit"] = None
+            self.project.save()
+            self.toast(f"FIT 解析失败：{exc}", "错误")
+
+    # ------------------------------------------------------------------ Garmin
+    def garmin_dialog(self):
+        if not self.project:
+            self.toast("请先新建或打开项目")
+            return
+        cfg = self.load_cfg()
+        box = BoxLayout(orientation="vertical", padding=dp(14), spacing=dp(8))
+        region = Factory.MDSpinner(text="中国区（garmin.cn）" if cfg.get("garmin_cn", True) else "国际区（garmin.com）",
+                                   values=["中国区（garmin.cn）", "国际区（garmin.com）"])
+        email = Factory.MDInput(text=cfg.get("garmin_email", ""), hint_text="Garmin 邮箱")
+        pwd = Factory.MDInput(text="", hint_text="密码（可留空复用已保存会话）", password=True)
+        status = Factory.MDLabel(text="登录后读取最近 20 条活动", size_hint_y=None, height=dp(44))
+        b_login = Factory.MDPrimary(text="登录并读取活动")
+        b_close = Factory.MDButton(text="关闭")
+        box.add_widget(region); box.add_widget(email); box.add_widget(pwd)
+        box.add_widget(status); box.add_widget(b_login); box.add_widget(b_close)
+        pop = self.popup("Garmin 账号", box, (dp(360), dp(330)))
+        b_close.bind(on_press=lambda *a: pop.dismiss())
+
+        def ask_mfa():
+            self.mfa_event = threading.Event()
+            self.mfa_answer = ""
+            Clock.schedule_once(lambda dt: self._mfa_dialog(), 0)
+            self.mfa_event.wait(180)
+            return self.mfa_answer
+
+        def login_job():
+            is_cn = region.text.startswith("中国区")
+            c = gm.connect(email.text.strip(), pwd.text, is_cn=is_cn, prompt_mfa=ask_mfa)
+            acts = gm.list_activities(c, 20)
+            return c, acts
+
+        def done(res, err):
+            if err:
+                status.text = f"登录失败：{err}"
+                return
+            c, acts = res
+            self._garmin_activities(c, acts, pop)
+        b_login.bind(on_press=lambda *a: (setattr(status, "text", "登录中…"), self.run_bg(login_job, done)))
+
+    def _mfa_dialog(self):
+        box = BoxLayout(orientation="vertical", padding=dp(14), spacing=dp(8))
+        ti = Factory.MDInput(hint_text="输入两步验证码")
+        b = Factory.MDPrimary(text="提交")
+        box.add_widget(ti); box.add_widget(b)
+        pop = self.popup("两步验证", box, (dp(320), dp(160)))
+        def submit(*a):
+            self.mfa_answer = ti.text.strip()
+            pop.dismiss()
+            if self.mfa_event:
+                self.mfa_event.set()
+        b.bind(on_press=submit)
+
+    def _garmin_activities(self, client, acts, parent_pop):
+        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(6))
+        box.add_widget(Factory.MDLabel(text=f"最近 {len(acts)} 条活动，选择下载 FIT", size_hint_y=None, height=dp(30)))
+        sc = Factory.ScrollView()
+        inner = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+        inner.bind(minimum_height=inner.setter("height"))
+        for a in acts:
+            b = Factory.MDButton(text=f"{a['start_local']}  {a['name']}  {a['distance_km']:.2f} 公里",
+                                 size_hint_y=None, height=dp(44))
+            b.bind(on_press=lambda *x, aid=a["id"]: self._download_garmin(client, aid, pop))
+            inner.add_widget(b)
+        sc.add_widget(inner)
+        box.add_widget(sc)
+        b_close = Factory.MDButton(text="关闭")
+        box.add_widget(b_close)
+        pop = self.popup("选择活动", box, (dp(360), dp(440)))
+        b_close.bind(on_press=lambda *a: pop.dismiss())
+        parent_pop.dismiss()
+
+    def _download_garmin(self, client, aid, pop):
+        def job():
+            fn, data = gm.download_fit(client, aid)
+            path = os.path.join(self.user_data_dir, "cache", fn)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(data)
+            return path
+        def done(res, err):
+            if not err:
+                pop.dismiss()
+                self._import_fit(res)
+        self.toast("正在下载 FIT…")
+        self.run_bg(job, done)
+
+    # ------------------------------------------------------------------ render options / render
+    def on_orientation(self, text):
+        if self.project and text in ORIENT_MAP:
+            self.project.data["orientation"] = ORIENT_MAP[text]
+            self.project.save()
+            self.refresh_material(); self.refresh_layout(); self.refresh_cover()
+
+    def on_bitrate(self, text):
+        if self.project and text in BITRATE_MAP:
+            self.project.options()["bitrate"] = BITRATE_MAP[text]
+            self.project.save()
+
+    def on_render_opts(self):
+        if not self.project:
+            return
+        o = self.project.options()
+        o["intro_card"] = self.root.ids.intro_chk.active
+        o["intro_seconds"] = round(float(self.root.ids.intro_slider.value), 1)
+        o["desniff"] = self.root.ids.desniff_chk.active
+        o["gain_db"] = round(float(self.root.ids.gain_slider.value), 1)
+        self.root.ids.intro_lbl.text = f"{o['intro_seconds']:.1f} 秒"
+        self.root.ids.gain_lbl.text = f"{int(o['gain_db']):+d} dB"
+        self.project.save()
+
+    def start_render(self):
+        p = self.project
+        if not p or not p.has_fit or not p.clip_infos():
+            self.toast("请先导入 FIT 与至少一个视频片段")
+            return
+        ff, fp = vid.find_ffmpeg()
+        if not ff or not fp:
+            self.toast("缺少 ffmpeg / ffprobe，无法渲染")
+            return
+        snap = p.snapshot_for_render()
+        out = p.output_path_default()
+        cancel = threading.Event()
+        self.render_cancel = cancel
+        self.root.ids.render_btn.disabled = True
+        self.root.ids.cancel_btn.disabled = False
+        self.root.ids.render_bar.value = 0
+        self.set_status("render_status", "正在渲染…")
+
+        def progress(done, total, label):
+            Clock.schedule_once(lambda dt: self._render_progress(done, total, label), 0)
+
+        def job():
+            return vid.render_video(snap["fit_path"], snap["orientation"], snap["layout"],
+                                    snap["weather_samples"], snap["tz_offset"], snap["clips"],
+                                    snap["options"], out, progress_cb=progress, cancel=cancel,
+                                    city=snap.get("city", ""), native_size=snap.get("native_size"))
+
+        def done(res, err):
+            self.root.ids.render_btn.disabled = False
+            self.root.ids.cancel_btn.disabled = True
+            if not err and res:
+                self.root.ids.render_bar.value = 100
+                self.set_status("render_status", f"完成：{res}")
+                self.toast(f"成片已保存：\n{res}", "渲染完成")
+            else:
+                self.set_status("render_status", "渲染已结束")
+        self.run_bg(job, done)
+
+    def _render_progress(self, done, total, label):
+        pct = 100.0 * done / max(1, total)
+        self.root.ids.render_bar.value = pct
+        self.set_status("render_status", f"{label} · {done}/{total} 帧（{int(pct)}%）")
+
+    def cancel_render(self):
+        if self.render_cancel:
+            self.render_cancel.set()
+            self.set_status("render_status", "正在取消…")
+
+    # ------------------------------------------------------------------ weather
+    def fetch_weather(self, force=False):
+        p = self.project
+        if not p or not p.has_fit:
+            return
+        self.set_status("weather_info", "天气获取中…")
+        def job():
+            return p.fetch_weather_sync(force=bool(force))
+        def done(res, err):
+            if not err:
+                self.layout_scene_key = None
+                self._update_weather_label()
+                self.refresh_layout_frame()
+                if force:
+                    self.toast("天气已更新")
+        self.run_bg(job, done)
+
+    def _update_weather_label(self):
+        p = self.project
+        if not p or not p.has_fit:
+            self.set_status("weather_info", "天气：导入 FIT 后自动获取")
+            return
+        meta = p.weather_meta()
+        city = meta.get("city") or p.weather_city()
+        if not meta.get("fetched_at"):
+            self.set_status("weather_info", "天气：待获取")
+            return
+        samples = p.weather_samples()
+        fs = p.fit_summary()
+        s = wx.nearest_sample(samples, (fs["start_ts"] + fs["end_ts"]) / 2.0, max_gap=36 * 3600) if samples else None
+        txt = f"天气：{city + ' · ' if city else ''}{meta.get('granularity') or '?'} 粒度 · 每 10 分钟刷新"
+        if s:
+            desc, _ = wx.describe_code(s.get("code"))
+            txt += f"\n{desc} {s.get('temp')}° · 体感 {s.get('feels')}° · 湿度 {s.get('hum')}% · {wx.wind_text(s.get('wind_kmh'), s.get('wind_deg'))}"
+        self.set_status("weather_info", txt)
+
+    # ------------------------------------------------------------------ canvas shared callbacks
+    def _bind_canvas(self, which, canvas):
+        canvas.bind(on_changed=lambda *a: self._canvas_changed(which))
+        canvas.bind(on_selection=lambda inst, names: self._canvas_selected(which, names))
+        canvas.bind(on_status=lambda inst, text: self._canvas_status(which, text))
+        canvas.bind(on_need_sprites=lambda inst, names: self._canvas_need_sprites(which, names))
+        canvas.bind(on_reset=lambda inst, name: self._canvas_reset(which, name))
+
+    def _canvas_changed(self, which):
+        if not self.project:
+            return
+        if which == "layout":
+            self.project.data["layout"][self.project.resolved_orientation()] = self.layout_canvas.layout
+        else:
+            cfg = self.project.cover_cfg()
+            cfg.setdefault("comp_layouts", {})[self.root.ids.cover_aspect_spinner.text] = self.cover_canvas.layout
+        self.project.save()
+
+    def _canvas_selected(self, which, names):
+        try:
+            s = max(1, int(round(float((self.layout_canvas.layout or {}).get((names or [None])[-1], {}).get("scale", 1.0)) * 100)) if which == "layout" else
+                    int(round(float((self.cover_canvas.layout or {}).get((names or [None])[-1], {}).get("scale", 1.0)) * 100)))
+            self.root.ids[which + "_scale_slider"].value = max(35, min(250, s))
+            self.root.ids[which + "_scale_lbl"].text = f"{s}%"
+        except Exception:
+            pass
+
+    def _canvas_status(self, which, text):
+        self.set_status(which + "_status", text)
+
+    def _canvas_need_sprites(self, which, names):
+        if which == "layout":
+            self._refresh_layout_sprites(names)
+        else:
+            self._refresh_cover_sprites(names)
+
+    def _canvas_reset(self, which, name):
+        if not self.project:
+            return
+        if which == "layout":
+            dft = C.default_layout(self.project.resolved_orientation()).get(name)
+            lay = self.layout_canvas.layout or {}
+        else:
+            aspect = self.root.ids.cover_aspect_spinner.text
+            dft = cv.default_comp_layout(aspect, ctx=self._cover_defaults_ctx()).get(name)
+            lay = self.cover_canvas.layout or {}
+        if not dft or name not in lay:
+            return
+        vis = bool(lay[name].get("visible", False))
+        lay[name] = {"x": float(dft["x"]), "y": float(dft["y"]), "scale": float(dft["scale"]), "visible": vis}
+        self._canvas_need_sprites(which, [name])
+        self._canvas_changed(which)
+
+    def toggle_multi(self, which):
+        c = self.layout_canvas if which == "layout" else self.cover_canvas
+        c.multi_mode = not c.multi_mode
+        self.toast("已开启多选；点选多个组件后可一起拖动" if c.multi_mode else "已切回单选模式")
+
+    def toggle_snap(self, which):
+        c = self.layout_canvas if which == "layout" else self.cover_canvas
+        c.snap_enabled = self.root.ids[which + "_snap_chk"].active
+
+    def scale_selected(self, which, factor):
+        c = self.layout_canvas if which == "layout" else self.cover_canvas
+        c.scale_by(float(factor))
+        self._canvas_selected(which, c.selected)
+
+    def select_all(self, which):
+        (self.layout_canvas if which == "layout" else self.cover_canvas).select_all()
+
+    def clear_selection(self, which):
+        (self.layout_canvas if which == "layout" else self.cover_canvas).clear_selection()
+
+    def reset_selected(self, which):
+        (self.layout_canvas if which == "layout" else self.cover_canvas).reset_selected()
+
+    def on_scale_slider(self, which, val):
+        c = self.layout_canvas if which == "layout" else self.cover_canvas
+        names = list(c.selected)
+        if not names:
+            return
+        for n in names:
+            if n in (c.layout or {}):
+                c.layout[n]["scale"] = round(float(val) / 100.0, 2)
+        self.root.ids[which + "_scale_lbl"].text = f"{int(val)}%"
+        self._canvas_need_sprites(which, names)
+        self._canvas_changed(which)
+
+    # ------------------------------------------------------------------ layout screen
+    def _ensure_layout_scene(self):
+        p = self.project
+        if not p or not p.has_fit:
+            return None
+        ori = p.resolved_orientation()
+        key = (p.path_of(p.data["fit"]), ori, p.weather_city(), float(p.options().get("tz_offset", 8.0)), len(p.weather_samples()))
+        if self.layout_scene is None or self.layout_scene_key != key:
+            self.layout_scene = overlay.Scene(key[0], ori, p.layout_for(ori), p.weather_samples(), key[3], city=p.weather_city())
+            self.layout_scene_key = key
+        self.layout_scene.layout = p.layout_for(ori)
+        return self.layout_scene
+
+    def refresh_layout(self):
+        p = self.project
+        if not p:
+            return
+        clips = p.clip_infos()
+        sp = self.root.ids.layout_clip_spinner
+        sp.values = [c["name"] for c in clips] or ["（无片段）"]
+        if clips:
+            sp.text = clips[0]["name"]
+        box = self.root.ids.layout_comp_box
+        box.clear_widgets()
+        lay = p.layout_for(p.resolved_orientation())
+        for key in C.COMPONENT_KEYS:
+            row = BoxLayout(size_hint_y=None, height=dp(40))
+            cb = CheckBox(active=bool(lay[key].get("visible", True)), size_hint_x=None, width=dp(44))
+            cb.bind(active=lambda inst, val, k=key: self._toggle_layout_comp(k, val))
+            row.add_widget(cb)
+            row.add_widget(Factory.MDLabel(text=C.COMPONENT_LABELS[key], size_hint_x=1))
+            box.add_widget(row)
+        self._update_weather_label()
+        self.refresh_presets()
+        self.refresh_layout_frame()
+
+    def _toggle_layout_comp(self, key, active):
+        p = self.project
+        if not p:
+            return
+        lay = p.layout_for(p.resolved_orientation())
+        lay[key]["visible"] = bool(active)
+        p.save()
+        self._refresh_layout_sprites([key])
+        self.layout_canvas.layout = lay
+        self.layout_canvas.redraw()
+
+    def _current_layout_clip(self):
+        p = self.project
+        if not p:
+            return None
+        name = self.root.ids.layout_clip_spinner.text
+        for c in p.clip_infos():
+            if c["name"] == name:
+                return c
+        return p.clip_infos()[0] if p.clip_infos() else None
+
+    def on_layout_clip(self):
+        clip = self._current_layout_clip()
+        if clip:
+            self.root.ids.layout_time_slider.max = max(1.0, float(clip["duration"]) * 100.0)
+            self.root.ids.layout_time_slider.value = min(self.root.ids.layout_time_slider.max,
+                                                         float(clip["duration"]) * 40.0)
+        self.refresh_layout_frame()
+
+    def on_layout_time(self):
+        clip = self._current_layout_clip()
+        if clip:
+            self.root.ids.layout_time_lbl.text = f"{self.root.ids.layout_time_slider.value / 100.0:.1f}s"
+        self.refresh_layout_frame()
+
+    def _layout_frame_data(self):
+        p = self.project
+        clip = self._current_layout_clip()
+        sc = self._ensure_layout_scene()
+        if not p or not clip or not sc:
+            return None
+        tau = min(self.root.ids.layout_time_slider.value / 100.0, max(0.0, clip["duration"] - 0.02))
+        bg = vid.extract_canvas_frame(clip["path"], tau, sc.orientation)
+        st = sc.values_at(clip["start_ts"] + tau)
+        self.layout_state = st
+        sprites = {k: sc.render_comp(k, st) for k in C.COMPONENT_KEYS}
+        return sc.W, sc.H, bg, sprites, sc.layout
+
+    def refresh_layout_frame(self, *args):
+        def job():
+            return self._layout_frame_data()
+        def done(res, err):
+            if res:
+                self.layout_canvas.set_scene(*res)
+        self.run_bg(job, done)
+
+    def _refresh_layout_sprites(self, names):
+        sc = self._ensure_layout_scene()
+        if not sc or not self.layout_state:
+            return
+        for n in names:
+            try:
+                self.layout_canvas.set_sprite(n, sc.render_comp(n, self.layout_state))
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------ layout presets
+    def _preset_items(self):
+        p = self.project
+        if not p:
+            return []
+        ori = p.resolved_orientation()
+        return [x for x in pj.load_layout_presets() if x.get("orientation") == ori]
+
+    def refresh_presets(self):
+        items = self._preset_items()
+        sp = self.root.ids.preset_spinner
+        sp.values = [x["name"] for x in items] or ["（暂无已保存方案）"]
+        sp.text = sp.values[0]
+
+    def save_preset(self):
+        p = self.project
+        if not p:
+            return
+        items = self._preset_items()
+        self.input_dialog("保存布局方案", "输入方案名称（同方向同名将询问覆盖）",
+                          default=self.root.ids.preset_spinner.text if items else "我的方案",
+                          on_ok=lambda name: self._save_preset_named(name))
+
+    def _save_preset_named(self, name):
+        p = self.project
+        if not p or not name:
+            return
+        ori = p.resolved_orientation()
+        presets = pj.load_layout_presets()
+        idx = next((i for i, x in enumerate(presets) if x.get("orientation") == ori and x.get("name") == name), None)
+        def write():
+            rec = {"name": name, "orientation": ori,
+                   "layout": dict(self.layout_canvas.layout or p.layout_for(ori)), "saved_at": time.time()}
+            if idx is not None:
+                presets[idx] = rec
+            else:
+                presets.append(rec)
+            pj.save_layout_presets(presets)
+            self.refresh_presets()
+            self.toast(f"已保存方案「{name}」")
+        if idx is not None:
+            self.confirm_dialog("覆盖方案", f"同名方案「{name}」已存在，是否覆盖？", write)
+        else:
+            write()
+
+    def load_preset(self):
+        p = self.project
+        if not p:
+            return
+        name = self.root.ids.preset_spinner.text
+        ori = p.resolved_orientation()
+        rec = next((x for x in pj.load_layout_presets() if x.get("orientation") == ori and x.get("name") == name), None)
+        if not rec:
+            self.toast("请先保存并选择一个方案")
+            return
+        lay = C.normalize_layout(rec.get("layout") or {}, ori)
+        p.data["layout"][ori] = lay
+        p.save()
+        self.refresh_layout()
+        self.toast(f"已加载方案「{name}」")
+
+    def delete_preset(self):
+        p = self.project
+        name = self.root.ids.preset_spinner.text
+        if not p or not self._preset_items() or name.startswith("（"):
+            self.toast("没有可删除的方案")
+            return
+        ori = p.resolved_orientation()
+        def do_delete():
+            presets = [x for x in pj.load_layout_presets() if not (x.get("orientation") == ori and x.get("name") == name)]
+            pj.save_layout_presets(presets)
+            self.refresh_presets()
+            self.toast(f"已删除方案「{name}」")
+        self.confirm_dialog("删除方案", f"删除已保存方案「{name}」？", do_delete)
+
+    # ------------------------------------------------------------------ cover screen
+    def _cover_defaults_ctx(self):
+        p = self.project
+        if not p or not p.has_fit:
+            return None
+        try:
+            sec, t0, t1, caps = p.load_fit()
+        except Exception:
+            return None
+        return {"title": p.cover_cfg().get("title") or p.title, "sec_table": sec, "caps": caps}
+
+    def _current_cover_comp_layout(self, aspect):
+        p = self.project
+        cfg = p.cover_cfg()
+        cls = cfg.setdefault("comp_layouts", {})
+        raw = cls.get(aspect)
+        complete = isinstance(raw, dict) and all(isinstance(raw.get(k), dict) and "x" in raw.get(k, {}) for k in cv.COVER_COMP_KEYS)
+        if complete:
+            return raw
+        lay = cv.normalize_comp_layout(raw, aspect, ctx=self._cover_defaults_ctx())
+        cls[aspect] = lay
+        return lay
+
+    def _cover_summary_ctx(self):
+        p = self.project
+        key = (p.path_of(p.data["fit"]), p.weather_city(), len(p.weather_samples()))
+        if getattr(self, "_cov_sum_key", None) != key or not getattr(self, "_cov_sum_ctx", None):
+            sec, t0, t1, caps = p.load_fit()
+            ws = p.weather_samples()
+            mid = (float(t0) + float(t1)) / 2.0
+            self._cov_sum_ctx = {"summary": sm.compute_summary(sec, caps), "caps": caps,
+                                 "weather": wx.nearest_sample(ws, mid, max_gap=36 * 3600) if ws else None,
+                                 "city": p.weather_city()}
+            self._cov_sum_key = key
+        return self._cov_sum_ctx
+
+    def _cover_hud_sprite(self, name, scale, ctx, aspect, lay):
+        s = max(0.05, float(scale))
+        smy, caps = ctx["summary"], ctx["caps"]
+        S = cv.stat_item_sprite
+        if name == "minimap":
+            return self._cover_minimap_sprite(aspect, lay)
+        if name == "totaldist":
+            return C.totaldist_sprite(smy["total_km"], smy["total_km"], scale=s, unit="公里")
+        if name == "weather":
+            w = ctx.get("weather")
+            if w:
+                desc, _ = wx.describe_code(w.get("code"))
+                tv = w.get("temp")
+                val = f"{desc} {int(round(tv))}°" if tv is not None else desc
+                if ctx.get("city"):
+                    val += f" · {ctx['city']}"
+            else:
+                val = "未获取"
+            return S(aspect, "天气 ", val, out_scale=s)
+        if name == "power":
+            if caps.get("has_power") and smy["avg_power"] is not None:
+                return S(aspect, "平均功率 ", f"{smy['avg_power']}W", out_scale=s)
+            return S(aspect, "平均步频 ", str(smy["avg_cad"]) if smy["avg_cad"] is not None else "--", out_scale=s)
+        table = {
+            "distance": ("总距离 ", f"{smy['total_km']:.2f}km"),
+            "pace": ("平均配速 ", smy["avg_pace"]),
+            "hr": ("平均心率 ", str(smy["avg_hr"]) if smy["avg_hr"] is not None else "--"),
+            "cadence": ("平均步频 ", str(smy["avg_cad"]) if smy["avg_cad"] is not None else "--"),
+            "fastest_pace": ("最快配速 ", smy["fastest_pace"] if smy["fastest_pace_sec"] else "--'--\""),
+            "max_hr": ("最高心率 ", str(smy["max_hr"]) if smy["max_hr"] is not None else "--"),
+            "elevation": ("最高海拔 ", f"{smy['max_alt']:.0f}m"),
+            "slope": ("平均坡度 ", f"{smy['avg_slope']}%"),
+            "temp": ("平均气温 ", f"{smy['avg_temp']}°C" if smy["avg_temp"] is not None else "--°C"),
+            "duration": ("运动时长 ", smy["duration"]),
+        }
+        if name in table:
+            return S(aspect, table[name][0], table[name][1], out_scale=s)
+        raise KeyError(name)
+
+    def _cover_minimap_sprite(self, aspect, lay):
+        p = self.project
+        W0, H0 = cv.ASPECTS.get(aspect, cv.ASPECTS["9:16"])
+        ori = "portrait" if H0 >= W0 else "landscape"
+        fit = p.path_of(p.data["fit"])
+        key = (fit, ori)
+        if getattr(self, "_cov_map_key", None) != key or not getattr(self, "_cov_map_scene", None):
+            mini = {"minimap": {"x": 0.0, "y": 0.0, "scale": 1.0, "visible": True}}
+            self._cov_map_scene = overlay.Scene(fit, ori, mini, p.weather_samples(),
+                                                float(p.options().get("tz_offset", 8.0)), city=p.weather_city())
+            self._cov_map_key = key
+        sc = self._cov_map_scene
+        sc.layout["minimap"]["scale"] = float(lay["minimap"].get("scale", 1.0))
+        st = sc.values_at(float(sc.sec_table[-1]["ts_sec"]))
+        return sc.render_comp("minimap", st)
+
+    def _cover_sprite_map(self, lay, aspect, title):
+        p = self.project
+        ctx = self._cover_summary_ctx()
+        fit = p.load_fit()
+        out = {}
+        for k in cv.COVER_HUD_KEYS:
+            out[k] = self._cover_hud_sprite(k, float(lay[k].get("scale", 1.0)), ctx, aspect, lay)
+        for k in cv.COVER_ORIG_KEYS + cv.COVER_STAT_KEYS:
+            out[k] = cv.render_cover_element(k, aspect, title, fit[0], fit[3],
+                                             out_scale=float(lay[k].get("scale", 1.0)))
+        return out
+
+    def refresh_cover(self):
+        p = self.project
+        if not p:
+            return
+        clips = p.clip_infos()
+        sp = self.root.ids.cover_clip_spinner
+        sp.values = [c["name"] for c in clips] or ["（无片段）"]
+        if clips:
+            sp.text = clips[0]["name"]
+        box = self.root.ids.cover_comp_box
+        box.clear_widgets()
+        cfg = p.cover_cfg()
+        aspect = cfg.get("aspect") or "9:16"
+        lay = self._current_cover_comp_layout(aspect)
+        for title, keys, labels in [
+            ("封面原元素", cv.COVER_ORIG_KEYS, cv.COVER_ORIG_LABELS),
+            ("原数据栏（逐项开关）", cv.COVER_STAT_KEYS, cv.COVER_STAT_LABELS),
+            ("汇总指标（全程口径）", cv.COVER_HUD_KEYS, cv.COVER_HUD_LABELS),
+        ]:
+            box.add_widget(Factory.MDLabel(text=title, size_hint_y=None, height=dp(26)))
+            row = None
+            for i, k in enumerate(keys):
+                if i % 2 == 0:
+                    row = BoxLayout(size_hint_y=None, height=dp(40))
+                    box.add_widget(row)
+                cb = CheckBox(active=bool(lay[k].get("visible", False)), size_hint_x=None, width=dp(44))
+                cb.bind(active=lambda inst, val, key=k: self._toggle_cover_comp(key, val))
+                row.add_widget(cb)
+                row.add_widget(Factory.MDLabel(text=labels[k], size_hint_x=1))
+        self.root.ids.cover_title_input.text = cfg.get("title") or p.title
+        self.root.ids.cover_aspect_spinner.text = aspect
+        self.on_cover_clip()
+
+    def _toggle_cover_comp(self, key, active):
+        if not self.project:
+            return
+        aspect = self.root.ids.cover_aspect_spinner.text
+        lay = self._current_cover_comp_layout(aspect)
+        lay[key]["visible"] = bool(active)
+        self.project.save()
+        self._refresh_cover_sprites([key])
+        self.cover_canvas.layout = lay
+        self.cover_canvas.redraw()
+
+    def _current_cover_clip(self):
+        p = self.project
+        if not p:
+            return None
+        name = self.root.ids.cover_clip_spinner.text
+        for c in p.clip_infos():
+            if c["name"] == name:
+                return c
+        return p.clip_infos()[0] if p.clip_infos() else None
+
+    def on_cover_clip(self):
+        clip = self._current_cover_clip()
+        if clip:
+            self.root.ids.cover_time_slider.max = max(1.0, float(clip["duration"]) * 100.0)
+        self.refresh_cover_frame()
+
+    def step_cover_frame(self, direction):
+        clip = self._current_cover_clip()
+        if not clip:
+            return
+        dv = int(round(1000.0 / float(clip.get("fps") or 30.0)))
+        s = self.root.ids.cover_time_slider
+        s.value = max(0, min(s.max, s.value + direction * dv))
+
+    def on_cover_frame(self, *args):
+        self.refresh_cover_frame()
+
+    def _cover_frame_data(self):
+        p = self.project
+        clip = self._current_cover_clip()
+        if not p or not clip or not p.has_fit:
+            return None
+        cfg = p.cover_cfg()
+        aspect = self.root.ids.cover_aspect_spinner.text
+        W0, H0 = cv.ASPECTS.get(aspect, cv.ASPECTS["9:16"])
+        rs = min(620.0 / W0, 840.0 / H0, 0.45)
+        t = self.root.ids.cover_time_slider.value / 100.0
+        title = self.root.ids.cover_title_input.text.strip() or p.title
+        cfg.update({"clip": clip["name"], "time": round(t, 3), "aspect": aspect, "title": title,
+                    "zoom": round(self.root.ids.cover_zoom_slider.value / 100.0, 2),
+                    "offx": round(self.root.ids.cover_offx_slider.value / 100.0, 2),
+                    "offy": round(self.root.ids.cover_offy_slider.value / 100.0, 2)})
+        p.save()
+        key = (clip["name"], round(t, 2))
+        if self.cover_base_cache[0] == key:
+            frame = self.cover_base_cache[1]
+        else:
+            frame = vid.extract_frame_png(clip["path"], t)
+            self.cover_base_cache = (key, frame)
+        base = cv.render_cover_base(frame, aspect, cfg["zoom"], cfg["offx"], cfg["offy"], render_scale=rs)
+        lay = self._current_cover_comp_layout(aspect)
+        sprites = self._cover_sprite_map(lay, aspect, title)
+        return W0, H0, base, sprites, lay
+
+    def refresh_cover_frame(self, *args):
+        self.run_bg(lambda: self._cover_frame_data(), lambda res, err: res and self.cover_canvas.set_scene(*res))
+
+    def _refresh_cover_sprites(self, names):
+        p = self.project
+        if not p or not p.has_fit:
+            return
+        aspect = self.root.ids.cover_aspect_spinner.text
+        lay = self._current_cover_comp_layout(aspect)
+        title = self.root.ids.cover_title_input.text.strip() or p.title
+        ctx = self._cover_summary_ctx()
+        fit = p.load_fit()
+        for n in names:
+            try:
+                if n in cv.COVER_HUD_KEYS:
+                    im = self._cover_hud_sprite(n, float(lay[n].get("scale", 1.0)), ctx, aspect, lay)
+                else:
+                    im = cv.render_cover_element(n, aspect, title, fit[0], fit[3], out_scale=float(lay[n].get("scale", 1.0)))
+                self.cover_canvas.set_sprite(n, im)
+            except Exception:
+                pass
+
+    def save_cover(self):
+        p = self.project
+        if not p or not p.has_fit:
+            self.toast("请先导入 FIT 与视频")
+            return
+        self.set_status("cover_status", "正在生成封面…")
+        def job():
+            data = self._cover_frame_data()
+            if not data:
+                return None
+            cfg = p.cover_cfg()
+            aspect = cfg["aspect"]
+            lay = data[4]
+            key = (cfg["clip"], round(cfg["time"], 2))
+            frame = self.cover_base_cache[1] if self.cover_base_cache[0] == key else vid.extract_frame_png(self._current_cover_clip()["path"], cfg["time"])
+            sprites = self._cover_sprite_map(lay, aspect, cfg["title"])
+            overlays = [(sprites[k], lay[k]["x"], lay[k]["y"]) for k in cv.COVER_COMP_KEYS if lay[k].get("visible")]
+            fname = f"封面_{pj._safe_name(cfg['title'])}_{aspect.replace(':', 'x')}.jpg"
+            out = os.path.join(p.root, fname)
+            cv.compose_cover(frame, aspect, cfg["zoom"], cfg["offx"], cfg["offy"],
+                             render_scale=1.0, overlays=overlays, out_path=out)
+            return out
+        def done(res, err):
+            if res:
+                self.set_status("cover_status", f"已保存：{res}")
+                self.toast(f"封面已保存：\n{res}", "完成")
+        self.run_bg(job, done)
+
+
+if __name__ == "__main__":
+    SportsVlogMobileApp().run()
