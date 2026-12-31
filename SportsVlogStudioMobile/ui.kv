@@ -222,9 +222,39 @@
     padding: dp(14), dp(12), dp(14), dp(12)
     multiline: False
 
+<MDSpinnerOpt@SpinnerOption>:
+    font_name: app.cjk_font
+    font_size: '14sp'
+    color: 0.925, 0.95, 0.968, 1
+    size_hint_y: None
+    height: '46dp'
+    background_normal: ''
+    background_down: ''
+    background_color: 0, 0, 0, 0
+    canvas.before:
+        Color:
+            rgba: (0.2, 0.27, 0.37, 1) if self.state == 'down' else (0.118, 0.165, 0.235, 1)
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(10), dp(10), dp(10), dp(10)]
+
+<MDDropDown@DropDown>:
+    max_height: dp(480)
+    canvas.before:
+        Color:
+            rgba: 0.082, 0.118, 0.173, 1
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(12), dp(12), dp(12), dp(12)]
+
 <MDSpinner@Spinner>:
     font_name: app.cjk_font
     font_size: '13sp'
+    option_cls: 'MDSpinnerOpt'
+    dropdown_cls: 'MDDropDown'
+    sync_height: False
     size_hint_y: None
     height: '44dp'
     background_normal: ''
@@ -273,6 +303,7 @@
     BoxLayout:
         orientation: 'vertical'
         size_hint: 1, 1
+        padding: 0, 0, 0, app.ime_px
         canvas.before:
             Color:
                 rgba: 0.043, 0.071, 0.11, 1

@@ -91,6 +91,23 @@ class TapCard(ButtonBehavior, BoxLayout):
             pass
 
 
+class DismissLayer(Widget):
+    """Transparent area above a bottom sheet; a tap dismisses the sheet."""
+
+    def __init__(self, modal, **kwargs):
+        super().__init__(**kwargs)
+        self._modal = modal
+
+    def on_touch_down(self, touch):
+        if self.collide_point(*touch.pos):
+            try:
+                self._modal.dismiss()
+            except Exception:
+                pass
+            return True
+        return False
+
+
 class SheetHandle(Widget):
     """Small drag-handle pill drawn at the top of bottom sheets."""
 
@@ -114,6 +131,7 @@ class SportsVlogMobileApp(App):
     current_tab = StringProperty("")
     blank_png = StringProperty("")
     input_bg_png = StringProperty("")
+    ime_px = NumericProperty(0)
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -135,6 +153,10 @@ class SportsVlogMobileApp(App):
         self.preset_sheet = None
         self.cover_comp_box = None
         self.cover_sheet = None
+        self._pick_seq = 0
+        self._pick_cb = None
+        self._ime_classes = None
+        self._ime_poll_last = -1
         self.is_android = platform == "android"
         self._asset_fonts = []
         if self.is_android:
@@ -204,8 +226,60 @@ class SportsVlogMobileApp(App):
         self._apply_chrome("home", root=root)
         Window.bind(on_keyboard=self._on_key)
         self._detect_safe_area()
+        if self.is_android:
+            self._init_ime()
         Clock.schedule_once(lambda dt: self._startup(), 0.4)
         return root
+
+    # ------------------------------------------------------------------ soft keyboard (IME) avoidance
+    def _init_ime(self):
+        def start(dt):
+            Clock.schedule_interval(self._poll_ime, 0.12)
+        Clock.schedule_once(start, 0.6)
+
+    def _poll_ime(self, dt):
+        try:
+            if self._ime_classes is None:
+                from jnius import autoclass
+                self._ime_classes = {
+                    "act": autoclass("org.kivy.android.PythonActivity"),
+                    "Rect": autoclass("android.graphics.Rect"),
+                    "Version": autoclass("android.os.Build$VERSION"),
+                    "ImeType": autoclass("android.view.WindowInsets$Type"),
+                }
+            act = self._ime_classes["act"].mActivity
+            if act is None:
+                return True
+            decor = act.getWindow().getDecorView()
+            px = 0
+            if self._ime_classes["Version"].SDK_INT >= 30:
+                try:
+                    ins = decor.getRootWindowInsets()
+                    if ins is not None:
+                        ime = ins.getInsets(self._ime_classes["ImeType"].ime())
+                        px = int(ime.bottom)
+                except Exception:
+                    px = 0
+            if px <= 0:
+                r = self._ime_classes["Rect"]()
+                decor.getWindowVisibleDisplayFrame(r)
+                full_h = int(decor.getRootView().getHeight())
+                diff = max(0, full_h - int(r.bottom))
+                density = float(act.getResources().getDisplayMetrics().density or 1.0)
+                px = diff if diff / max(1.0, density) >= 100 else 0
+            if px != self._ime_poll_last:
+                self._ime_poll_last = px
+                Clock.schedule_once(lambda dt2, v=px: self._apply_ime(v), 0)
+        except Exception:
+            pass
+        return True
+
+    def _apply_ime(self, px):
+        if px == self.ime_px:
+            return
+        self.ime_px = px
+        for m in list(self.popups):
+            self._fit_popup_for_ime(m)
 
     # ------------------------------------------------------------------ navigation / chrome
     def _on_screen_change(self, sm, name):
@@ -384,9 +458,9 @@ class SportsVlogMobileApp(App):
                 h = max(dp(46), lbl.texture_size[1] + dp(24))
                 sb.height = h
                 if self.bottom_nav_visible:
-                    y = dp(58) + self.bottom_safe + dp(10)
+                    y = self.ime_px + dp(58) + self.bottom_safe + dp(10)
                 else:
-                    y = self.bottom_safe + dp(20)
+                    y = self.ime_px + self.bottom_safe + dp(20)
                 sb.pos = ((root.width - w) / 2.0, y)
                 sb.opacity = 1
                 Animation.cancel_all(sb, "opacity")
@@ -408,10 +482,39 @@ class SportsVlogMobileApp(App):
         except Exception:
             pass
 
+    def _blur_text_inputs(self, widget):
+        try:
+            if isinstance(widget, TextInput) and widget.focus:
+                widget.focus = False
+            for ch in list(widget.children):
+                self._blur_text_inputs(ch)
+        except Exception:
+            pass
+
+    def _fit_popup_for_ime(self, modal):
+        try:
+            outer = getattr(modal, "_outer", None)
+            sheet = getattr(modal, "_sheet", None)
+            base = getattr(modal, "_base_height", None)
+            if outer is None or sheet is None:
+                return
+            if not base:
+                base = dp(280)
+            if self.ime_px > 0:
+                avail = max(dp(220), Window.height - self.ime_px - dp(14))
+                h = min(float(base), float(avail))
+            else:
+                h = float(base)
+            sheet.height = h
+            outer.padding = [0, 0, 0, self.ime_px]
+        except Exception:
+            traceback.print_exc()
+
     def bottom_sheet(self, title, content, height=None):
-        """Bottom-anchored modal sheet with handle, title, close button and scrollable body."""
+        """Bottom-anchored modal sheet; lifts above the soft keyboard when it is open."""
         win_h = Window.height or 800
-        sheet = BoxLayout(orientation="vertical", padding=[dp(16), dp(10), dp(16), dp(16)], spacing=dp(10))
+        sheet = BoxLayout(orientation="vertical", size_hint=(1, None), height=height or dp(280),
+                          padding=[dp(16), dp(10), dp(16), dp(16)], spacing=dp(10))
         with sheet.canvas.before:
             Color(0.086, 0.125, 0.184, 1)
             rr = RoundedRectangle(pos=sheet.pos, size=sheet.size, radius=[dp(20)] * 4)
@@ -432,12 +535,26 @@ class SportsVlogMobileApp(App):
         sv = ScrollView(do_mouse_wheel=True, bar_width=dp(3))
         sv.add_widget(content)
         sheet.add_widget(sv)
-        modal = ModalView(size_hint=(1, None), height=height or dp(280), pos_hint={"x": 0, "y": 0},
+        modal = ModalView(size_hint=(1, 1), pos_hint={"x": 0, "y": 0},
                           background_color=(0, 0, 0, 0), overlay_color=(0, 0, 0, 0.55),
                           border=(0, 0, 0, 0), auto_dismiss=True)
-        modal.add_widget(sheet)
+        outer = BoxLayout(orientation="vertical", size_hint=(1, 1), padding=[0, 0, 0, self.ime_px])
+        outer.add_widget(DismissLayer(modal, size_hint_y=1))
+        outer.add_widget(sheet)
+        modal.add_widget(outer)
+        modal._outer = outer
+        modal._sheet = sheet
+        modal._base_height = height if height else dp(280)
         self.popups.append(modal)
-        modal.bind(on_dismiss=lambda inst: self.popups.remove(inst) if inst in self.popups else None)
+
+        def on_pre_dismiss(inst):
+            self._blur_text_inputs(inst)
+
+        def on_dismiss(inst):
+            if inst in self.popups:
+                self.popups.remove(inst)
+
+        modal.bind(on_pre_dismiss=on_pre_dismiss, on_dismiss=on_dismiss)
         b_close.bind(on_press=lambda *a: modal.dismiss())
         modal.open()
 
@@ -445,7 +562,8 @@ class SportsVlogMobileApp(App):
             try:
                 if height is None:
                     want = content.height + dp(112)
-                    modal.height = min(win_h * 0.86, max(dp(210), want))
+                    modal._base_height = min(win_h * 0.86, max(dp(210), want))
+                self._fit_popup_for_ime(modal)
             except Exception:
                 pass
         Clock.schedule_once(fit, 0.05)
@@ -594,6 +712,9 @@ class SportsVlogMobileApp(App):
             self.toast(str(exc))
 
     def open_project_dialog(self):
+        if self.is_android:
+            self._android_pick_project_tree()
+            return
         self.input_dialog("打开项目", "输入项目文件夹完整路径", on_ok=self._open_project_path)
 
     def _open_project_path(self, path):
@@ -607,8 +728,9 @@ class SportsVlogMobileApp(App):
 
     def open_project_menu(self):
         box = BoxLayout(orientation="vertical", spacing=dp(8))
+        open_label = "从文件夹导入项目…" if self.is_android else "打开项目路径…"
         items = [("新建项目…", lambda: self.new_project_dialog()),
-                 ("打开项目路径…", lambda: self.open_project_dialog()),
+                 (open_label, lambda: self.open_project_dialog()),
                  ("返回首页", lambda: self.nav("home"))]
         holder = {}
         sheet = self.bottom_sheet("项目管理", box, height=dp(280))
@@ -691,34 +813,247 @@ class SportsVlogMobileApp(App):
             self.project.remove_clip(name)
             self.refresh_material(); self.refresh_layout(); self.refresh_cover()
 
-    # ------------------------------------------------------------------ file picking
+    # ------------------------------------------------------------------ file picking (SAF on Android)
+    def _safe_fname(self, name):
+        bad = '<>:"/\\|?*'
+        s2 = "".join("_" if ch in bad else ch for ch in (name or "").strip())
+        return s2 or "import_file"
+
+    def _doc_copy_to_file(self, cr, uri, dst):
+        pfd = cr.openFileDescriptor(uri, "r")
+        if pfd is None:
+            raise RuntimeError("无法打开文件流")
+        fd = pfd.getFd()
+        try:
+            with os.fdopen(os.dup(fd), "rb") as src, open(dst, "wb") as out:
+                shutil.copyfileobj(src, out, 1024 * 1024)
+        finally:
+            try:
+                pfd.close()
+            except Exception:
+                pass
+
+    def _display_name(self, cr, uri, fallback="import_file"):
+        try:
+            from jnius import autoclass
+            OpenableColumns = autoclass("android.provider.OpenableColumns")
+            cur = cr.query(uri, None, None, None, None)
+            if cur is not None:
+                try:
+                    if cur.moveToFirst():
+                        idx = cur.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if idx >= 0:
+                            nm = cur.getString(idx)
+                            if nm:
+                                return str(nm)
+                finally:
+                    cur.close()
+        except Exception:
+            pass
+        return fallback
+
+    def _copy_uri_to_cache(self, uri_str, kind="file"):
+        from jnius import autoclass
+        act = autoclass("org.kivy.android.PythonActivity").mActivity
+        cr = act.getContentResolver()
+        Uri = autoclass("android.net.Uri")
+        u = Uri.parse(str(uri_str))
+        name = self._safe_fname(self._display_name(cr, u, os.path.basename(str(uri_str)) or "import_file"))
+        dst_dir = os.path.join(self.user_data_dir, "cache", kind)
+        os.makedirs(dst_dir, exist_ok=True)
+        dst = os.path.join(dst_dir, name)
+        self._doc_copy_to_file(cr, u, dst)
+        return dst
+
     def _resolve_android_uri(self, uri):
         if not str(uri).startswith("content://"):
             return uri
         try:
-            from jnius import autoclass
-            act = autoclass("org.kivy.android.PythonActivity").mActivity
-            cr = act.getContentResolver()
-            u = autoclass("android.net.Uri").parse(str(uri))
-            col = autoclass("android.provider.MediaStore$MediaStore$Files$FileColumns" if False else "android.provider.OpenableColumns")
-            cursor = cr.query(u, None, None, None, None)
-            name = "import_file"
-            if cursor:
-                try:
-                    if cursor.moveToFirst():
-                        idx = cursor.getColumnIndex(col.DISPLAY_NAME)
-                        if idx >= 0:
-                            name = cursor.getString(idx) or name
-                finally:
-                    cursor.close()
-            pfd = cr.openFileDescriptor(u, "r")
-            dst = os.path.join(self.user_data_dir, "cache", name)
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            with os.fdopen(os.dup(pfd.getFd()), "rb") as src, open(dst, "wb") as out:
-                shutil.copyfileobj(src, out)
-            return dst
+            return self._copy_uri_to_cache(uri, "file")
         except Exception as exc:
             raise RuntimeError(f"无法读取所选文件：{exc}")
+
+    def _android_pick_files(self, kind, multiple, callback):
+        """Launch system document picker (SAF); calls callback(local_paths) on success."""
+        from android import activity
+        from jnius import autoclass
+        Intent = autoclass("android.content.Intent")
+        act = autoclass("org.kivy.android.PythonActivity").mActivity
+        intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+        intent.addCategory(Intent.CATEGORY_OPENABLE)
+        intent.setType("video/*" if kind == "video" else "*/*")
+        try:
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, bool(multiple))
+            intent.putExtra(Intent.EXTRA_LOCAL_ONLY, False)
+        except Exception:
+            pass
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        self._pick_seq += 1
+        req = 2000 + (self._pick_seq % 400)
+        if self._pick_cb is not None:
+            try:
+                activity.unbind(on_activity_result=self._pick_cb)
+            except Exception:
+                pass
+            self._pick_cb = None
+
+        def on_result(request_code, result_code, data):
+            if request_code != req:
+                return
+            try:
+                activity.unbind(on_activity_result=on_result)
+            except Exception:
+                pass
+            self._pick_cb = None
+            if result_code != -1 or data is None:
+                return
+            uris = []
+            try:
+                clip = data.getClipData()
+                if clip is not None and clip.getItemCount() > 0:
+                    for i in range(clip.getItemCount()):
+                        item = clip.getItemAt(i)
+                        if item is not None and item.getUri() is not None:
+                            uris.append(item.getUri().toString())
+                else:
+                    u = data.getData()
+                    if u is not None:
+                        uris.append(u.toString())
+            except Exception:
+                traceback.print_exc()
+            if not uris:
+                return
+            self.toast("正在读取所选文件…")
+
+            def job():
+                out = []
+                for us in uris:
+                    try:
+                        out.append(self._copy_uri_to_cache(us, kind))
+                    except Exception:
+                        traceback.print_exc()
+                return out
+
+            def done(paths, err):
+                if err:
+                    return
+                if paths:
+                    callback(paths)
+                else:
+                    self.toast("没有读取到可用文件，请换一个文件再试")
+
+            self.run_bg(job, done)
+
+        self._pick_cb = on_result
+        activity.bind(on_activity_result=on_result)
+        act.startActivityForResult(intent, req)
+
+    def _android_pick_project_tree(self):
+        from android import activity
+        from jnius import autoclass
+        Intent = autoclass("android.content.Intent")
+        act = autoclass("org.kivy.android.PythonActivity").mActivity
+        intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        self._pick_seq += 1
+        req = 2600 + (self._pick_seq % 400)
+        if self._pick_cb is not None:
+            try:
+                activity.unbind(on_activity_result=self._pick_cb)
+            except Exception:
+                pass
+            self._pick_cb = None
+
+        def on_result(request_code, result_code, data):
+            if request_code != req:
+                return
+            try:
+                activity.unbind(on_activity_result=on_result)
+            except Exception:
+                pass
+            self._pick_cb = None
+            if result_code != -1 or data is None:
+                return
+            try:
+                u = data.getData()
+                if u is None:
+                    return
+                uri_s = u.toString()
+            except Exception:
+                return
+            self.toast("正在导入项目文件夹…")
+
+            def job():
+                return self._import_tree_uri(uri_s)
+
+            def done(local_root, err):
+                if err or not local_root:
+                    return
+                try:
+                    self.load_project(pj.Project.open(local_root))
+                    self.toast("已从文件夹导入项目")
+                except Exception as exc:
+                    self.toast(f"打开项目失败：{exc}")
+
+            self.run_bg(job, done)
+
+        self._pick_cb = on_result
+        activity.bind(on_activity_result=on_result)
+        act.startActivityForResult(intent, req)
+
+    def _import_tree_uri(self, uri_str):
+        from jnius import autoclass
+        act = autoclass("org.kivy.android.PythonActivity").mActivity
+        Uri = autoclass("android.net.Uri")
+        DocumentFile = autoclass("androidx.documentfile.provider.DocumentFile")
+        cr = act.getContentResolver()
+        tree = DocumentFile.fromTreeUri(act, Uri.parse(uri_str))
+        if tree is None:
+            raise RuntimeError("无法访问所选文件夹")
+        root_name = self._safe_fname(str(tree.getName() or "导入项目"))
+        local_root = os.path.join(self.user_data_dir, "imported", root_name)
+        os.makedirs(local_root, exist_ok=True)
+
+        def walk(doc, rel, depth):
+            if depth > 4:
+                return
+            kids = doc.listFiles()
+            if kids is None:
+                return
+            for i in range(len(kids)):
+                f = kids[i]
+                if f is None:
+                    continue
+                try:
+                    fn = str(f.getName() or "")
+                    if not fn or fn.startswith("."):
+                        continue
+                    if f.isDirectory():
+                        sub = os.path.join(rel, fn)
+                        os.makedirs(os.path.join(local_root, sub), exist_ok=True)
+                        walk(f, sub, depth + 1)
+                    else:
+                        ddir = os.path.join(local_root, rel)
+                        os.makedirs(ddir, exist_ok=True)
+                        self._doc_copy_to_file(cr, f.getUri(), os.path.join(ddir, fn))
+                except Exception:
+                    traceback.print_exc()
+
+        walk(tree, "", 0)
+        if not (os.path.isfile(os.path.join(local_root, "project.json")) or os.path.isdir(os.path.join(local_root, "01_raw"))):
+            subs = []
+            try:
+                for nm in os.listdir(local_root):
+                    sd = os.path.join(local_root, nm)
+                    if os.path.isdir(sd) and (os.path.isfile(os.path.join(sd, "project.json")) or os.path.isdir(os.path.join(sd, "01_raw"))):
+                        subs.append(sd)
+            except Exception:
+                pass
+            if len(subs) == 1:
+                local_root = subs[0]
+            else:
+                raise RuntimeError("所选文件夹不是项目（需要包含 project.json 或 01_raw 文件夹）")
+        return local_root
 
     def pick_paths(self, multiple=True, fit=False):
         if filechooser is None:
@@ -738,9 +1073,20 @@ class SportsVlogMobileApp(App):
             return []
 
     def pick_clips(self):
+        if self.is_android:
+            self._android_pick_files("video", True, self._on_clips_picked)
+            return
         paths = self.pick_paths(multiple=True, fit=False)
         if paths:
             self._add_clips(paths)
+
+    def _on_clips_picked(self, paths):
+        if self.project and paths:
+            self._add_clips(paths)
+
+    def _on_fit_picked(self, paths):
+        if self.project and paths:
+            self._import_fit(paths[0])
 
     def add_clip_path(self, path):
         path = (path or "").strip()
@@ -755,34 +1101,59 @@ class SportsVlogMobileApp(App):
             return
         box = BoxLayout(orientation="vertical", spacing=dp(10))
         b_pick = Factory.MDPrimary(text="从手机选择视频")
+        if self.is_android:
+            box.add_widget(Factory.Muted(text="会打开系统文件选择器，可一次选择多段视频（相册、「文件」里的视频都可以）。"))
+            box.add_widget(b_pick)
+            sheet = self.bottom_sheet("添加视频片段", box, height=dp(230))
+
+            def do_pick(*a):
+                sheet.dismiss()
+                Clock.schedule_once(lambda dt: self.pick_clips(), 0.25)
+
+            b_pick.bind(on_press=do_pick)
+            return
         ti = Factory.MDInput(hint_text="或输入视频文件完整路径")
         b_add = Factory.MDButton(text="按路径添加")
         box.add_widget(b_pick)
         box.add_widget(ti)
         box.add_widget(b_add)
         sheet = self.bottom_sheet("添加视频片段", box, height=dp(270))
-        def do_pick(*a):
+
+        def do_pick2(*a):
             sheet.dismiss()
             Clock.schedule_once(lambda dt: self.pick_clips(), 0.25)
+
         def do_add(*a):
             path = ti.text.strip()
             sheet.dismiss()
             self.add_clip_path(path)
-        b_pick.bind(on_press=do_pick)
+
+        b_pick.bind(on_press=do_pick2)
         b_add.bind(on_press=do_add)
 
     def _add_clips(self, paths):
         if not self.project:
             self.toast("请先新建或打开项目")
             return
-        try:
-            self.project.add_clips(paths)
+        p = self.project
+        self.toast(f"正在添加 {len(paths)} 个视频片段…")
+
+        def job():
+            p.add_clips(paths)
+            return len(paths)
+
+        def done(res, err):
+            if err:
+                return
             self.refresh_material(); self.refresh_layout(); self.refresh_cover()
-            self.toast(f"已添加 {len(paths)} 个视频片段")
-        except Exception as exc:
-            self.toast(f"添加失败：{exc}")
+            self.toast(f"已添加 {res} 个视频片段")
+
+        self.run_bg(job, done)
 
     def pick_fit(self):
+        if self.is_android:
+            self._android_pick_files("fit", False, self._on_fit_picked)
+            return
         paths = self.pick_paths(multiple=False, fit=True)
         if paths:
             self._import_fit(paths[0])
