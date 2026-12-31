@@ -1,541 +1,1079 @@
-<MDLabel@Label>:
-    font_name: app.cjk_font
-    halign: 'left'
-    valign: 'middle'
-    text_size: self.width, None
-    color: 0.92, 0.96, 0.95, 1
+#:import dp kivy.metrics.dp
 
-<MDTitle@Label>:
-    font_name: app.cjk_font
-    bold: True
-    color: 0.31, 0.96, 0.82, 1
-    font_size: '16sp'
-    halign: 'left'
-    valign: 'middle'
-    text_size: self.width, None
+# ============================================================ design tokens
+# bg        #0B121C    surface  #151E2C    surface2 #1E2A3C
+# primary   #2EE0B8    fg       #EDF2F7    muted    #8FA3B8
 
-<MDButton@Button>:
+<AppLabel@Label>:
     font_name: app.cjk_font
     font_size: '14sp'
-    background_color: 0.10, 0.19, 0.29, 1
-    color: 0.92, 0.96, 0.95, 1
+    color: 0.925, 0.95, 0.968, 1
     size_hint_y: None
-    height: '44dp'
-    corner_radius: 8
+    height: max(self.texture_size[1], dp(18))
+    halign: 'left'
+    valign: 'middle'
+    text_size: self.width, None
 
-<MDPrimary@Button>:
+<MDLabel@Label>:
+    font_name: app.cjk_font
+    font_size: '14sp'
+    color: 0.925, 0.95, 0.968, 1
+    size_hint_y: None
+    height: max(self.texture_size[1], dp(18))
+    halign: 'left'
+    valign: 'middle'
+    text_size: self.width, None
+
+<Muted@Label>:
+    font_name: app.cjk_font
+    font_size: '12.5sp'
+    color: 0.56, 0.64, 0.72, 1
+    size_hint_y: None
+    height: max(self.texture_size[1], dp(18))
+    halign: 'left'
+    valign: 'middle'
+    text_size: self.width, None
+
+<RowLabel@Label>:
+    font_name: app.cjk_font
+    font_size: '14sp'
+    color: 0.925, 0.95, 0.968, 1
+    size_hint_y: 1
+    halign: 'left'
+    valign: 'middle'
+    text_size: self.width, self.height
+
+<RowValue@Label>:
+    font_name: app.cjk_font
+    font_size: '12.5sp'
+    color: 0.56, 0.64, 0.72, 1
+    size_hint_y: 1
+    size_hint_x: None
+    width: dp(52)
+    halign: 'right'
+    valign: 'middle'
+    text_size: self.width, self.height
+
+<GridChip@ToggleButton>:
+    font_name: app.cjk_font
+    font_size: '13sp'
+    size_hint_y: None
+    size_hint_x: 1
+    height: '38dp'
+    background_normal: ''
+    background_down: ''
+    background_color: 0, 0, 0, 0
+    color: (0.02, 0.12, 0.1, 1) if self.state == 'down' else (0.86, 0.9, 0.94, 1)
+    canvas.before:
+        Color:
+            rgba: (0.18, 0.88, 0.72, 1) if self.state == 'down' else (0.118, 0.165, 0.235, 1)
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(12), dp(12), dp(12), dp(12)]
+
+<H1@Label>:
+    font_name: app.cjk_font
+    font_size: '22sp'
+    bold: True
+    color: 0.935, 0.955, 0.975, 1
+    size_hint_y: None
+    height: dp(32)
+    halign: 'left'
+    valign: 'middle'
+    text_size: self.width, self.height
+
+<H2@Label>:
     font_name: app.cjk_font
     font_size: '15sp'
     bold: True
-    background_color: 0.13, 0.79, 0.67, 1
-    color: 0.02, 0.13, 0.11, 1
+    color: 0.935, 0.955, 0.975, 1
     size_hint_y: None
-    height: '46dp'
-    corner_radius: 8
+    height: dp(24)
+    halign: 'left'
+    valign: 'middle'
+    text_size: self.width, self.height
 
-<MDSpinner@Spinner>:
+<H3@Label>:
+    font_name: app.cjk_font
+    font_size: '11.5sp'
+    bold: True
+    color: 0.18, 0.88, 0.72, 1
+    size_hint_y: None
+    height: dp(18)
+    halign: 'left'
+    valign: 'middle'
+    text_size: self.width, self.height
+
+# ------------------------------------------------------------ surfaces
+<Card@BoxLayout>:
+    orientation: 'vertical'
+    size_hint_y: None
+    height: self.minimum_height
+    padding: dp(14), dp(12), dp(14), dp(12)
+    spacing: dp(8)
+    canvas.before:
+        Color:
+            rgba: 0.082, 0.118, 0.173, 1
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(16), dp(16), dp(16), dp(16)]
+
+<Row@BoxLayout>:
+    orientation: 'horizontal'
+    size_hint_y: None
+    height: self.minimum_height
+    spacing: dp(8)
+
+# ------------------------------------------------------------ buttons
+<MDButton@Button>:
     font_name: app.cjk_font
     font_size: '14sp'
+    color: (0.4, 0.46, 0.54, 1) if self.disabled else (0.925, 0.95, 0.968, 1)
     size_hint_y: None
     height: '44dp'
-    background_color: 0.06, 0.11, 0.18, 1
-    color: 0.92, 0.96, 0.95, 1
+    background_normal: ''
+    background_down: ''
+    background_color: 0, 0, 0, 0
+    canvas.before:
+        Color:
+            rgba: (0.082, 0.118, 0.173, 0.6) if self.disabled else ((0.22, 0.29, 0.39, 1) if self.state == 'down' else (0.118, 0.165, 0.235, 1))
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(12), dp(12), dp(12), dp(12)]
 
+<MDPrimary@MDButton>:
+    font_size: '15sp'
+    bold: True
+    color: (0.55, 0.6, 0.66, 1) if self.disabled else (0.02, 0.12, 0.1, 1)
+    height: '48dp'
+    canvas.before:
+        Color:
+            rgba: (0.28, 0.34, 0.42, 1) if self.disabled else ((0.14, 0.76, 0.62, 1) if self.state == 'down' else (0.18, 0.88, 0.72, 1))
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(14), dp(14), dp(14), dp(14)]
+
+<GhostBtn@MDButton>:
+    font_size: '13sp'
+    color: 0.18, 0.88, 0.72, 1
+    height: '36dp'
+    canvas.before:
+        Color:
+            rgba: 0, 0, 0, 0
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(10), dp(10), dp(10), dp(10)]
+
+<Chip@ToggleButton>:
+    font_name: app.cjk_font
+    font_size: '13sp'
+    size_hint_y: None
+    size_hint_x: None
+    height: '36dp'
+    width: max(dp(52), self.texture_size[0] + dp(30))
+    background_normal: ''
+    background_down: ''
+    background_color: 0, 0, 0, 0
+    color: (0.02, 0.12, 0.1, 1) if self.state == 'down' else (0.86, 0.9, 0.94, 1)
+    canvas.before:
+        Color:
+            rgba: (0.18, 0.88, 0.72, 1) if self.state == 'down' else (0.118, 0.165, 0.235, 1)
+        RoundedRectangle:
+            pos: self.pos
+            size: self.size
+            radius: [dp(18), dp(18), dp(18), dp(18)]
+
+<NavItem@Button>:
+    font_name: app.cjk_font
+    font_size: '12.5sp'
+    active: False
+    background_normal: ''
+    background_down: ''
+    background_color: 0, 0, 0, 0
+    color: (0.18, 0.88, 0.72, 1) if self.active else (0.56, 0.64, 0.72, 1)
+    canvas.before:
+        Color:
+            rgba: (0.18, 0.88, 0.72, 1) if self.active else (0, 0, 0, 0)
+        RoundedRectangle:
+            pos: (self.center_x - dp(14), self.top - dp(9))
+            size: (dp(28), dp(3))
+            radius: [dp(2), dp(2), dp(2), dp(2)]
+
+# ------------------------------------------------------------ inputs
 <MDInput@TextInput>:
     font_name: app.cjk_font
     font_size: '14sp'
     size_hint_y: None
-    height: '44dp'
-    background_color: 0.06, 0.11, 0.18, 1
-    foreground_color: 0.92, 0.96, 0.95, 1
-    hint_text_color: 0.5, 0.6, 0.65, 1
-    padding: '10dp', '10dp'
+    height: '46dp'
+    background_normal: app.input_bg_png
+    background_active: app.input_bg_png
+    background_disabled_normal: app.input_bg_png
+    background_color: 1, 1, 1, 1
+    border: dp(16), dp(16), dp(16), dp(16)
+    foreground_color: 0.925, 0.95, 0.968, 1
+    hint_text_color: 0.5, 0.58, 0.67, 1
+    cursor_color: 0.18, 0.88, 0.72, 1
+    selection_color: 0.18, 0.88, 0.72, 0.35
+    padding: dp(14), dp(12), dp(14), dp(12)
     multiline: False
 
-<RootWidget@BoxLayout>:
-    orientation: 'vertical'
+<MDSpinner@Spinner>:
+    font_name: app.cjk_font
+    font_size: '13sp'
+    size_hint_y: None
+    height: '44dp'
+    background_normal: ''
+    background_down: ''
+    background_color: 0, 0, 0, 0
+    color: 0.925, 0.95, 0.968, 1
     canvas.before:
         Color:
-            rgba: 0.04, 0.07, 0.12, 1
-        Rectangle:
+            rgba: 0.118, 0.165, 0.235, 1
+        RoundedRectangle:
             pos: self.pos
             size: self.size
-    Widget:
-        size_hint_y: None
-        height: app.top_safe
-    BoxLayout:
-        size_hint_y: None
-        height: '50dp'
-        padding: '12dp', '4dp'
-        spacing: '8dp'
-        MDTitle:
-            text: '◈ 运动 Vlog 编辑器'
-            size_hint_x: 1
-        MDButton:
-            text: '项目'
-            size_hint_x: None
-            width: '70dp'
-            on_press: app.open_project_menu()
-        MDButton:
-            text: '返回'
-            size_hint_x: None
-            width: '70dp'
-            on_press: app.go_back()
-    ScreenManager:
-        id: sm
-        WelcomeScreen:
-        MaterialScreen:
-        LayoutScreen:
-        CoverScreen:
-    Widget:
-        size_hint_y: None
-        height: app.bottom_safe
+            radius: [dp(12), dp(12), dp(12), dp(12)]
 
-<WelcomeScreen@Screen>:
-    name: 'welcome'
+<MSlider@Slider>:
+    cursor_image: app.blank_png
+    background_horizontal: app.blank_png
+    background_disabled_horizontal: app.blank_png
+    background_vertical: app.blank_png
+    background_disabled_vertical: app.blank_png
+    cursor_size: 0, 0
+    background_width: 0
+    size_hint_y: None
+    height: '36dp'
+    canvas.after:
+        Color:
+            rgba: 0.2, 0.27, 0.37, 1
+        RoundedRectangle:
+            pos: (self.x + dp(4), self.center_y - dp(2))
+            size: (max(dp(1), self.width - dp(8)), dp(4))
+            radius: [dp(2), dp(2), dp(2), dp(2)]
+        Color:
+            rgba: (0.18, 0.88, 0.72, 1)
+        RoundedRectangle:
+            pos: (self.x + dp(4), self.center_y - dp(2))
+            size: (max(dp(4), (self.width - dp(8)) * self.value_normalized), dp(4))
+            radius: [dp(2), dp(2), dp(2), dp(2)]
+        Color:
+            rgba: (0.18, 0.88, 0.72, 1)
+        Ellipse:
+            pos: (self.x + dp(4) + (self.width - dp(8)) * self.value_normalized - dp(10), self.center_y - dp(10))
+            size: (dp(20), dp(20))
+
+# ============================================================ root
+<RootWidget@FloatLayout>:
     BoxLayout:
         orientation: 'vertical'
-        padding: '24dp'
-        spacing: '14dp'
-        MDTitle:
-            text: '运动 Vlog 编辑器'
-            font_size: '26sp'
+        size_hint: 1, 1
+        canvas.before:
+            Color:
+                rgba: 0.043, 0.071, 0.11, 1
+            Rectangle:
+                pos: self.pos
+                size: self.size
+        Widget:
             size_hint_y: None
-            height: '56dp'
-        MDLabel:
-            text: '支持 FIT / Garmin 活动 + 手机视频，生成带实时 HUD、天气与总距离进度条的竖屏或横屏 Vlog。'
+            height: app.top_safe
+        BoxLayout:
             size_hint_y: None
-            height: '90dp'
-        MDPrimary:
-            text: '新建项目'
-            on_press: app.new_project_dialog()
-        MDButton:
-            text: '打开已有项目'
-            on_press: app.open_project_dialog()
-        MDLabel:
-            id: welcome_status
-            text: ''
+            height: '52dp'
+            padding: '4dp', 0, '4dp', 0
+            spacing: '2dp'
+            Button:
+                id: appbar_back_btn
+                text: '<'
+                font_name: app.cjk_font
+                font_size: '24sp'
+                color: 0.925, 0.95, 0.968, 1
+                size_hint_x: None
+                width: '44dp'
+                background_normal: ''
+                background_down: ''
+                background_color: 0, 0, 0, 0
+                on_press: app.go_back()
+            BoxLayout:
+                orientation: 'vertical'
+                padding: '2dp', 0
+                Label:
+                    id: appbar_title
+                    font_name: app.cjk_font
+                    font_size: '17sp'
+                    bold: True
+                    color: 0.935, 0.955, 0.975, 1
+                    halign: 'left'
+                    valign: 'bottom'
+                    text_size: self.width, None
+                    shorten: True
+                    shorten_from: 'right'
+                    size_hint_y: 0.58
+                Label:
+                    id: appbar_sub
+                    font_name: app.cjk_font
+                    font_size: '11.5sp'
+                    color: 0.56, 0.64, 0.72, 1
+                    halign: 'left'
+                    valign: 'top'
+                    text_size: self.width, None
+                    shorten: True
+                    shorten_from: 'right'
+                    size_hint_y: 0.42
+            Button:
+                id: appbar_more_btn
+                text: '...'
+                font_name: app.cjk_font
+                font_size: '15sp'
+                color: 0.18, 0.88, 0.72, 1
+                size_hint_x: None
+                width: '56dp'
+                background_normal: ''
+                background_down: ''
+                background_color: 0, 0, 0, 0
+                on_press: app.on_more()
+        ScreenManager:
+            id: sm
+            HomeScreen:
+            MaterialScreen:
+            LayoutScreen:
+            CoverScreen:
+            ExportScreen:
+        BoxLayout:
+            id: bottom_nav
             size_hint_y: None
-            height: '60dp'
+            height: '58dp' if app.bottom_nav_visible else 0
+            opacity: 1 if app.bottom_nav_visible else 0
+            disabled: not app.bottom_nav_visible
+            spacing: '2dp'
+            padding: '6dp', 0, '6dp', 0
+            canvas.before:
+                Color:
+                    rgba: 0.063, 0.098, 0.145, 1
+                Rectangle:
+                    pos: self.pos
+                    size: self.size
+                Color:
+                    rgba: 0.16, 0.22, 0.3, 0.8
+                Rectangle:
+                    pos: self.pos
+                    size: (self.width, dp(1))
+            NavItem:
+                text: '素材'
+                active: app.current_tab == 'material'
+                on_press: app.nav('material')
+            NavItem:
+                text: '布局'
+                active: app.current_tab == 'layout'
+                on_press: app.nav('layout')
+            NavItem:
+                text: '封面'
+                active: app.current_tab == 'cover'
+                on_press: app.nav('cover')
+            NavItem:
+                text: '导出'
+                active: app.current_tab == 'export'
+                on_press: app.nav('export')
+        Widget:
+            size_hint_y: None
+            height: app.bottom_safe
+    BoxLayout:
+        id: snackbar
+        orientation: 'vertical'
+        size_hint: None, None
+        width: min(root.width - dp(28), dp(480))
+        height: '46dp'
+        padding: '16dp', '10dp'
+        opacity: 0
+        canvas.before:
+            Color:
+                rgba: 0.18, 0.24, 0.33, 1
+            RoundedRectangle:
+                pos: self.pos
+                size: self.size
+                radius: [dp(14), dp(14), dp(14), dp(14)]
+        Label:
+            id: snack_lbl
+            font_name: app.cjk_font
+            font_size: '13sp'
+            color: 0.935, 0.955, 0.975, 1
+            halign: 'center'
+            valign: 'middle'
+            text_size: self.width, None
 
+# ============================================================ home
+<HomeScreen@Screen>:
+    name: 'home'
+    on_pre_enter: app.on_enter('home')
+    FloatLayout:
+        ScrollView:
+            id: home_scroll
+            size_hint: 1, 1
+            do_mouse_wheel: True
+            BoxLayout:
+                orientation: 'vertical'
+                size_hint_y: None
+                height: self.minimum_height
+                padding: dp(16), dp(8), dp(16), dp(110)
+                spacing: dp(12)
+                H1:
+                    text: '今天跑了哪一段？'
+                    size_hint_y: None
+                    height: dp(52)
+                    font_size: '24sp'
+                Muted:
+                    text: '选择视频和运动数据，自动生成带实时配速、心率、轨迹与天气的成片。'
+                BoxLayout:
+                    id: home_list
+                    orientation: 'vertical'
+                    size_hint_y: None
+                    height: self.minimum_height
+                    spacing: dp(10)
+        Button:
+            id: fab
+            text: '＋ 新建项目'
+            font_name: app.cjk_font
+            font_size: '15sp'
+            bold: True
+            color: 0.02, 0.12, 0.1, 1
+            size_hint: None, None
+            size: dp(144), dp(52)
+            pos_hint: {'right': 0.94, 'y': 0.028}
+            background_normal: ''
+            background_down: ''
+            background_color: 0, 0, 0, 0
+            canvas.before:
+                Color:
+                    rgba: (0.14, 0.76, 0.62, 1) if self.state == 'down' else (0.18, 0.88, 0.72, 1)
+                RoundedRectangle:
+                    pos: self.pos
+                    size: self.size
+                    radius: [dp(26), dp(26), dp(26), dp(26)]
+            on_press: app.new_project_dialog()
+
+# ============================================================ material
 <MaterialScreen@Screen>:
     name: 'material'
+    on_pre_enter: app.on_enter('material')
     ScrollView:
         do_mouse_wheel: True
         BoxLayout:
             orientation: 'vertical'
             size_hint_y: None
             height: self.minimum_height
-            padding: '14dp'
-            spacing: '10dp'
-            MDTitle:
-                text: '① 素材与导出'
-                size_hint_y: None
-                height: '30dp'
-            MDLabel:
-                text: '项目标题'
-                size_hint_y: None
-                height: '24dp'
-            MDInput:
-                id: title_input
-                hint_text: '例如：晨跑 10K'
-                on_text_validate: app.update_title(self.text)
-            MDLabel:
-                text: '视频片段（原始文件名需含时间，如 VID_20250101_070000.mp4）'
-                size_hint_y: None
-                height: '36dp'
-            BoxLayout:
-                size_hint_y: None
-                height: '44dp'
-                spacing: '6dp'
+            padding: dp(12), dp(6), dp(12), dp(28)
+            spacing: dp(12)
+            Card:
+                H3:
+                    text: '项目标题'
                 MDInput:
-                    id: clip_path_input
-                    hint_text: '选择或输入视频完整路径'
-                    size_hint_x: 1
-                MDButton:
-                    text: '选文件'
-                    size_hint_x: None
-                    width: '80dp'
-                    on_press: app.pick_clips()
-                MDButton:
-                    text: '添加'
-                    size_hint_x: None
-                    width: '70dp'
-                    on_press: app.add_clip_from_input()
-            BoxLayout:
-                orientation: 'vertical'
-                id: clip_list_box
-                size_hint_y: None
-                height: self.minimum_height
-            MDLabel:
-                text: '运动数据（.fit 或 Garmin 账号）'
-                size_hint_y: None
-                height: '24dp'
-            BoxLayout:
-                size_hint_y: None
-                height: '44dp'
-                spacing: '6dp'
-                MDInput:
-                    id: fit_path_input
-                    hint_text: '选择或输入 .fit 文件路径'
-                    size_hint_x: 1
-                MDButton:
-                    text: '选文件'
-                    size_hint_x: None
-                    width: '80dp'
-                    on_press: app.pick_fit()
-                MDButton:
-                    text: '导入'
-                    size_hint_x: None
-                    width: '70dp'
-                    on_press: app.import_fit_from_input()
-            BoxLayout:
-                size_hint_y: None
-                height: '44dp'
-                spacing: '6dp'
-                MDButton:
-                    text: 'Garmin 账号读取活动'
-                    on_press: app.garmin_dialog()
-            MDLabel:
-                id: fit_summary
-                text: '尚未导入 FIT 数据'
-                size_hint_y: None
-                height: '60dp'
-            MDTitle:
-                text: '渲染设置'
-                size_hint_y: None
-                height: '30dp'
-            MDLabel:
-                text: '画面方向'
-                size_hint_y: None
-                height: '24dp'
-            MDSpinner:
-                id: orient_spinner
-                text: '自动（按视频方向）'
-                values: ['自动（按视频方向）', '竖屏 9:16', '横屏 16:9', '跟随原视频分辨率']
-                on_text: app.on_orientation(self.text)
-            MDLabel:
-                text: '视频码率'
-                size_hint_y: None
-                height: '24dp'
-            MDSpinner:
-                id: bitrate_spinner
-                text: '16M（约 16 Mbps）'
-                values: ['8M（约 8 Mbps）', '12M（约 12 Mbps）', '16M（约 16 Mbps）', '20M（约 20 Mbps）', '原视频码率（跟随源视频）']
-                on_text: app.on_bitrate(self.text)
-            BoxLayout:
-                size_hint_y: None
-                height: '44dp'
-                CheckBox:
-                    id: intro_chk
-                    active: True
-                    on_active: app.on_render_opts()
+                    id: title_input
+                    hint_text: '例如：晨跑 10K'
+                    on_text_validate: app.update_title(self.text)
+                    on_focus: app.on_title_focus(self.focus)
+            Card:
+                Row:
+                    RowLabel:
+                        text: '视频片段'
+                        bold: True
+                        font_size: '15sp'
+                    Label:
+                        id: clip_count
+                        text: '0 段'
+                        font_name: app.cjk_font
+                        font_size: '12.5sp'
+                        color: 0.56, 0.64, 0.72, 1
+                        size_hint_x: None
+                        size_hint_y: 1
+                        width: '44dp'
+                        text_size: self.width, self.height
+                        halign: 'right'
+                        valign: 'middle'
+                    MDButton:
+                        text: '＋ 添加视频'
+                        size_hint_x: None
+                        width: '112dp'
+                        height: '36dp'
+                        on_press: app.open_add_clip_sheet()
+                Muted:
+                    id: clip_empty
+                    text: '还没有视频片段。添加一段今天跑步的视频开始吧。'
+                BoxLayout:
+                    id: clip_list_box
+                    orientation: 'vertical'
+                    size_hint_y: None
+                    height: self.minimum_height
+                    spacing: dp(6)
+            Card:
+                Row:
+                    RowLabel:
+                        text: '运动数据'
+                        bold: True
+                        font_size: '15sp'
+                    GhostBtn:
+                        text: '手动路径'
+                        size_hint_x: None
+                        width: '78dp'
+                        on_press: app.open_fit_path_sheet()
                 MDLabel:
-                    text: '开场轨迹卡'
-                    size_hint_x: 2
-                Slider:
-                    id: intro_slider
-                    min: 1
-                    max: 8
-                    value: 3.5
-                    step: 0.5
-                    on_value: app.on_render_opts()
+                    id: fit_summary
+                    text: '尚未导入 FIT 数据'
+                Row:
+                    MDButton:
+                        text: '选择 .fit 文件'
+                        size_hint_x: 1
+                        on_press: app.pick_fit()
+                    MDButton:
+                        text: 'Garmin 导入'
+                        size_hint_x: 1
+                        on_press: app.garmin_dialog()
+            Card:
+                Row:
+                    RowLabel:
+                        text: '天气'
+                        bold: True
+                        font_size: '15sp'
+                    GhostBtn:
+                        text: '刷新'
+                        size_hint_x: None
+                        width: '60dp'
+                        on_press: app.fetch_weather(True)
                 MDLabel:
-                    id: intro_lbl
-                    text: '3.5 秒'
-                    size_hint_x: None
-                    width: '74dp'
-            BoxLayout:
-                size_hint_y: None
-                height: '44dp'
-                CheckBox:
-                    id: desniff_chk
-                    active: True
-                    on_active: app.on_render_opts()
-                MDLabel:
-                    text: '去鼻音 / 呼吸杂音'
-                    size_hint_x: 2
-                Slider:
-                    id: gain_slider
-                    min: -6
-                    max: 15
-                    value: 6
-                    step: 1
-                    on_value: app.on_render_opts()
-                MDLabel:
-                    id: gain_lbl
-                    text: '+6 dB'
-                    size_hint_x: None
-                    width: '72dp'
-            MDPrimary:
-                id: render_btn
-                text: '▶ 生成成片'
-                on_press: app.start_render()
-            MDButton:
-                id: cancel_btn
-                text: '取消渲染'
-                disabled: True
-                on_press: app.cancel_render()
-            ProgressBar:
-                id: render_bar
-                value: 0
-                max: 100
-                size_hint_y: None
-                height: '18dp'
-            MDLabel:
-                id: render_status
-                text: '就绪'
-                size_hint_y: None
-                height: '60dp'
+                    id: weather_info
+                    text: '天气：导入 FIT 后自动获取'
 
+# ============================================================ layout
 <LayoutScreen@Screen>:
     name: 'layout'
+    on_pre_enter: app.on_enter('layout')
     BoxLayout:
         orientation: 'vertical'
-        padding: '8dp'
-        spacing: '6dp'
+        padding: dp(10), dp(4), dp(10), dp(8)
+        spacing: dp(8)
+        ScrollView:
+            do_scroll_x: True
+            do_scroll_y: False
+            size_hint_y: None
+            height: '42dp'
+            BoxLayout:
+                id: layout_comp_box
+                orientation: 'horizontal'
+                size_hint_x: None
+                height: '42dp'
+                spacing: dp(8)
+        BoxLayout:
+            size_hint_y: 1
+            padding: dp(4)
+            canvas.before:
+                Color:
+                    rgba: 0.082, 0.118, 0.173, 1
+                RoundedRectangle:
+                    pos: self.pos
+                    size: self.size
+                    radius: [dp(16), dp(16), dp(16), dp(16)]
+            Widget:
+                id: layout_canvas_host
         BoxLayout:
             size_hint_y: None
-            height: '44dp'
-            spacing: '6dp'
+            height: '38dp'
+            spacing: dp(6)
             MDSpinner:
                 id: layout_clip_spinner
-                size_hint_x: 0.45
+                size_hint_x: 0.44
+                height: '38dp'
+                font_size: '12sp'
                 on_text: app.on_layout_clip()
-            Slider:
+            MSlider:
                 id: layout_time_slider
                 min: 0
                 max: 100
                 value: 0
                 on_value: app.on_layout_time()
-            MDLabel:
+            Label:
                 id: layout_time_lbl
                 text: '0.0s'
+                font_name: app.cjk_font
+                font_size: '12.5sp'
+                color: 0.56, 0.64, 0.72, 1
                 size_hint_x: None
-                width: '78dp'
-        BoxLayout:
-            orientation: 'horizontal'
-            spacing: '8dp'
-            BoxLayout:
-                orientation: 'vertical'
-                size_hint_x: 0.42
-                MDLabel:
-                    text: '组件（勾选显示 · 点选调整位置）'
-                    size_hint_y: None
-                    height: '30dp'
-                ScrollView:
-                    BoxLayout:
-                        orientation: 'vertical'
-                        id: layout_comp_box
-                        size_hint_y: None
-                        height: self.minimum_height
-                BoxLayout:
-                    size_hint_y: None
-                    height: '44dp'
-                    ToggleButton:
-                        id: layout_multi_btn
-                        text: '多选'
-                        font_name: app.cjk_font
-                        on_press: app.toggle_multi('layout')
-                    CheckBox:
-                        id: layout_snap_chk
-                        active: True
-                        on_active: app.toggle_snap('layout')
-                MDLabel:
-                    text: '吸附'
-                    size_hint_y: None
-                    height: '20dp'
-            BoxLayout:
-                orientation: 'vertical'
-                size_hint_x: 0.58
-                Widget:
-                    id: layout_canvas_host
-                BoxLayout:
-                    size_hint_y: None
-                    height: '44dp'
-                    spacing: '4dp'
-                    MDButton:
-                        text: '缩小'
-                        on_press: app.scale_selected('layout', 0.95)
-                    MDButton:
-                        text: '放大'
-                        on_press: app.scale_selected('layout', 1.05)
-                    MDButton:
-                        text: '全选'
-                        on_press: app.select_all('layout')
-                    MDButton:
-                        text: '清空'
-                        on_press: app.clear_selection('layout')
-                    MDButton:
-                        text: '重置'
-                        on_press: app.reset_selected('layout')
+                width: '48dp'
+                text_size: self.width, self.height
+                halign: 'center'
+                valign: 'middle'
         BoxLayout:
             size_hint_y: None
-            height: '44dp'
-            spacing: '6dp'
-            MDLabel:
+            height: '32dp'
+            spacing: dp(4)
+            Muted:
                 text: '所选缩放'
                 size_hint_x: None
-                width: '76dp'
-            Slider:
+                width: '60dp'
+                size_hint_y: 1
+                height: dp(30)
+                text_size: self.width, self.height
+            MSlider:
                 id: layout_scale_slider
                 min: 35
                 max: 250
                 value: 100
+                height: '32dp'
                 on_value: app.on_scale_slider('layout', self.value)
-            MDLabel:
+            Label:
                 id: layout_scale_lbl
                 text: '100%'
+                font_name: app.cjk_font
+                font_size: '12.5sp'
+                color: 0.56, 0.64, 0.72, 1
                 size_hint_x: None
-                width: '64dp'
-        BoxLayout:
-            size_hint_y: None
-            height: '44dp'
-            spacing: '6dp'
-            MDSpinner:
-                id: preset_spinner
-                size_hint_x: 0.5
-            MDButton:
-                text: '保存方案'
-                on_press: app.save_preset()
-            MDButton:
-                text: '加载'
-                on_press: app.load_preset()
-            MDButton:
-                text: '删除'
-                on_press: app.delete_preset()
-        BoxLayout:
-            size_hint_y: None
-            height: '44dp'
-            spacing: '6dp'
-            MDLabel:
-                id: weather_info
-                text: '天气：待获取'
-                size_hint_x: 1
-            MDButton:
-                text: '刷新天气'
-                size_hint_x: None
-                width: '96dp'
-                on_press: app.fetch_weather(True)
-        MDLabel:
-            id: layout_status
-            text: '拖动组件移动；双指或按钮缩放；网格 + 居中/组件对齐辅助线仅在编辑时显示。'
+                width: '44dp'
+                text_size: self.width, self.height
+                halign: 'center'
+                valign: 'middle'
+        ScrollView:
+            do_scroll_x: True
+            do_scroll_y: False
             size_hint_y: None
             height: '40dp'
+            BoxLayout:
+                orientation: 'horizontal'
+                size_hint_x: None
+                width: self.minimum_width
+                height: '40dp'
+                spacing: dp(8)
+                Chip:
+                    id: layout_multi_btn
+                    text: '多选'
+                    on_state: app.set_multi('layout', self.state)
+                Chip:
+                    id: layout_snap_chk
+                    text: '吸附'
+                    state: 'down'
+                    on_state: app.toggle_snap('layout')
+                MDButton:
+                    text: '－'
+                    size_hint_x: None
+                    width: '44dp'
+                    height: '38dp'
+                    on_press: app.scale_selected('layout', 0.95)
+                MDButton:
+                    text: '＋'
+                    size_hint_x: None
+                    width: '44dp'
+                    height: '38dp'
+                    on_press: app.scale_selected('layout', 1.05)
+                MDButton:
+                    text: '重置'
+                    size_hint_x: None
+                    width: '60dp'
+                    height: '38dp'
+                    on_press: app.reset_selected('layout')
+                MDButton:
+                    text: '布局方案'
+                    size_hint_x: None
+                    width: '88dp'
+                    height: '38dp'
+                    on_press: app.open_preset_sheet()
+        Label:
+            id: layout_status
+            text: '拖动组件移动 · 双指缩放 · 辅助线仅在编辑时显示，不进成片'
+            font_name: app.cjk_font
+            font_size: '11.5sp'
+            color: 0.56, 0.64, 0.72, 1
+            size_hint_y: None
+            height: '34dp'
+            text_size: self.width, self.height
+            halign: 'left'
+            valign: 'middle'
+            shorten: True
+            shorten_from: 'right'
 
+# ============================================================ cover
 <CoverScreen@Screen>:
     name: 'cover'
+    on_pre_enter: app.on_enter('cover')
     BoxLayout:
         orientation: 'vertical'
-        padding: '8dp'
-        spacing: '6dp'
+        padding: dp(10), dp(4), dp(10), dp(8)
+        spacing: dp(8)
+        BoxLayout:
+            size_hint_y: 0.44
+            padding: dp(4)
+            canvas.before:
+                Color:
+                    rgba: 0.082, 0.118, 0.173, 1
+                RoundedRectangle:
+                    pos: self.pos
+                    size: self.size
+                    radius: [dp(16), dp(16), dp(16), dp(16)]
+            Widget:
+                id: cover_canvas_host
+        BoxLayout:
+            size_hint_y: None
+            height: '40dp'
+            spacing: dp(6)
+            MDSpinner:
+                id: cover_clip_spinner
+                size_hint_x: 0.5
+                height: '40dp'
+                font_size: '12.5sp'
+                on_text: app.on_cover_clip()
+            MDSpinner:
+                id: cover_aspect_spinner
+                size_hint_x: 0.5
+                height: '40dp'
+                font_size: '12.5sp'
+                values: ['9:16', '3:4', '4:5', '1:1', '2:3', '4:3', '3:2', '16:9', '21:9']
+                on_text: app.on_cover_frame()
+        BoxLayout:
+            size_hint_y: None
+            height: '38dp'
+            spacing: dp(4)
+            MDButton:
+                text: '<'
+                size_hint_x: None
+                width: '44dp'
+                height: '36dp'
+                on_press: app.step_cover_frame(-1)
+            MSlider:
+                id: cover_time_slider
+                min: 0
+                max: 100
+                value: 0
+                height: '34dp'
+                on_value: app.on_cover_frame()
+            MDButton:
+                text: '>'
+                size_hint_x: None
+                width: '44dp'
+                height: '36dp'
+                on_press: app.step_cover_frame(1)
         ScrollView:
-            size_hint_y: 0.52
+            do_scroll_x: True
+            do_scroll_y: False
+            size_hint_y: None
+            height: '40dp'
+            BoxLayout:
+                orientation: 'horizontal'
+                size_hint_x: None
+                width: self.minimum_width
+                height: '40dp'
+                spacing: dp(8)
+                Chip:
+                    id: cover_multi_btn
+                    text: '多选'
+                    on_state: app.set_multi('cover', self.state)
+                Chip:
+                    id: cover_snap_chk
+                    text: '吸附'
+                    state: 'down'
+                    on_state: app.toggle_snap('cover')
+                MDButton:
+                    text: '－'
+                    size_hint_x: None
+                    width: '44dp'
+                    height: '38dp'
+                    on_press: app.scale_selected('cover', 0.95)
+                MDButton:
+                    text: '＋'
+                    size_hint_x: None
+                    width: '44dp'
+                    height: '38dp'
+                    on_press: app.scale_selected('cover', 1.05)
+                MDButton:
+                    text: '重置'
+                    size_hint_x: None
+                    width: '60dp'
+                    height: '38dp'
+                    on_press: app.reset_selected('cover')
+                MDButton:
+                    text: '封面组件'
+                    size_hint_x: None
+                    width: '92dp'
+                    height: '38dp'
+                    on_press: app.open_cover_comp_sheet()
+        BoxLayout:
+            size_hint_y: None
+            height: '32dp'
+            spacing: dp(4)
+            Muted:
+                text: '所选缩放'
+                size_hint_x: None
+                width: '60dp'
+                size_hint_y: 1
+                height: dp(30)
+                text_size: self.width, self.height
+            MSlider:
+                id: cover_scale_slider
+                min: 35
+                max: 250
+                value: 100
+                height: '32dp'
+                on_value: app.on_scale_slider('cover', self.value)
+            Label:
+                id: cover_scale_lbl
+                text: '100%'
+                font_name: app.cjk_font
+                font_size: '12.5sp'
+                color: 0.56, 0.64, 0.72, 1
+                size_hint_x: None
+                width: '44dp'
+                text_size: self.width, self.height
+                halign: 'center'
+                valign: 'middle'
+        ScrollView:
+            size_hint_y: 1
+            do_mouse_wheel: True
             BoxLayout:
                 orientation: 'vertical'
                 size_hint_y: None
                 height: self.minimum_height
-                padding: '6dp'
-                spacing: '8dp'
-                MDTitle:
-                    text: '③ 封面设置'
-                    size_hint_y: None
-                    height: '28dp'
-                MDLabel:
-                    text: '片段与时间'
-                    size_hint_y: None
-                    height: '22dp'
-                MDSpinner:
-                    id: cover_clip_spinner
-                    on_text: app.on_cover_clip()
-                BoxLayout:
-                    size_hint_y: None
-                    height: '44dp'
-                    MDButton:
-                        text: '上一帧'
-                        on_press: app.step_cover_frame(-1)
-                    Slider:
-                        id: cover_time_slider
-                        min: 0
-                        max: 100
-                        value: 0
-                        on_value: app.on_cover_frame()
-                    MDButton:
-                        text: '下一帧'
-                        on_press: app.step_cover_frame(1)
-                MDLabel:
-                    text: '背景构图（缩放 / 水平 / 垂直）'
-                    size_hint_y: None
-                    height: '22dp'
-                Slider:
-                    id: cover_zoom_slider
-                    min: 100
-                    max: 300
-                    value: 100
-                    on_value: app.on_cover_frame()
-                Slider:
-                    id: cover_offx_slider
-                    min: -100
-                    max: 100
-                    value: 0
-                    on_value: app.on_cover_frame()
-                Slider:
-                    id: cover_offy_slider
-                    min: -100
-                    max: 100
-                    value: 0
-                    on_value: app.on_cover_frame()
-                MDLabel:
-                    text: '封面标题'
-                    size_hint_y: None
-                    height: '22dp'
+                spacing: dp(2)
                 MDInput:
                     id: cover_title_input
+                    hint_text: '封面标题'
+                    height: '42dp'
                     on_text: app.on_cover_frame()
-                MDSpinner:
-                    id: cover_aspect_spinner
-                    values: ['9:16', '3:4', '4:5', '1:1', '2:3', '4:3', '3:2', '16:9', '21:9']
-                    on_text: app.on_cover_frame()
-                MDLabel:
-                    text: '封面组件（逐项开关，画布内拖动 / 双指缩放 / 吸附）'
-                    size_hint_y: None
-                    height: '28dp'
                 BoxLayout:
-                    orientation: 'vertical'
-                    id: cover_comp_box
                     size_hint_y: None
-                    height: self.minimum_height
-        BoxLayout:
+                    height: '30dp'
+                    spacing: dp(4)
+                    Muted:
+                        text: '缩放'
+                        size_hint_x: None
+                        width: '36dp'
+                        size_hint_y: 1
+                        height: dp(28)
+                        text_size: self.width, self.height
+                    MSlider:
+                        id: cover_zoom_slider
+                        min: 100
+                        max: 300
+                        value: 100
+                        height: '30dp'
+                        on_value: app.on_cover_frame()
+                    Muted:
+                        text: '水平'
+                        size_hint_x: None
+                        width: '36dp'
+                        size_hint_y: 1
+                        height: dp(28)
+                        text_size: self.width, self.height
+                    MSlider:
+                        id: cover_offx_slider
+                        min: -100
+                        max: 100
+                        value: 0
+                        height: '30dp'
+                        on_value: app.on_cover_frame()
+                BoxLayout:
+                    size_hint_y: None
+                    height: '30dp'
+                    spacing: dp(4)
+                    Muted:
+                        text: '垂直'
+                        size_hint_x: None
+                        width: '36dp'
+                        size_hint_y: 1
+                        height: dp(28)
+                        text_size: self.width, self.height
+                    MSlider:
+                        id: cover_offy_slider
+                        min: -100
+                        max: 100
+                        value: 0
+                        height: '30dp'
+                        on_value: app.on_cover_frame()
+        Label:
+            id: cover_status
+            text: '调整组件后点击保存；封面将存入相册 Pictures/SportsVlogStudio'
+            font_name: app.cjk_font
+            font_size: '11.5sp'
+            color: 0.56, 0.64, 0.72, 1
             size_hint_y: None
-            height: '44dp'
-            spacing: '4dp'
-            ToggleButton:
-                id: cover_multi_btn
-                text: '多选'
-                font_name: app.cjk_font
-                on_press: app.toggle_multi('cover')
-            CheckBox:
-                id: cover_snap_chk
-                active: True
-                on_active: app.toggle_snap('cover')
-            MDButton:
-                text: '缩小'
-                on_press: app.scale_selected('cover', 0.95)
-            MDButton:
-                text: '放大'
-                on_press: app.scale_selected('cover', 1.05)
-            MDButton:
-                text: '重置'
-                on_press: app.reset_selected('cover')
-        BoxLayout:
-            size_hint_y: 0.40
-            Widget:
-                id: cover_canvas_host
+            height: '30dp'
+            text_size: self.width, self.height
+            halign: 'left'
+            valign: 'middle'
+            shorten: True
+            shorten_from: 'right'
         MDPrimary:
             text: '生成并保存封面'
+            height: '48dp'
             on_press: app.save_cover()
-        MDLabel:
-            id: cover_status
-            text: '调整组件后点击保存'
-            size_hint_y: None
-            height: '36dp'
+
+# ============================================================ export
+<ExportScreen@Screen>:
+    name: 'export'
+    on_pre_enter: app.on_enter('export')
+    BoxLayout:
+        orientation: 'vertical'
+        padding: dp(12), dp(6), dp(12), dp(8)
+        spacing: dp(10)
+        ScrollView:
+            do_mouse_wheel: True
+            BoxLayout:
+                orientation: 'vertical'
+                size_hint_y: None
+                height: self.minimum_height
+                spacing: dp(12)
+                padding: 0, 0, 0, dp(8)
+                Card:
+                    H3:
+                        text: '成片检查'
+                    MDLabel:
+                        id: export_check_clips
+                        text: '○ 视频片段：0 段'
+                    MDLabel:
+                        id: export_check_fit
+                        text: '○ 运动数据：尚未导入 FIT'
+                    Muted:
+                        id: export_summary
+                        text: '补齐缺少的素材后即可生成成片。'
+                Card:
+                    H3:
+                        text: '画面'
+                    BoxLayout:
+                        size_hint_y: None
+                        height: '44dp'
+                        spacing: dp(8)
+                        Label:
+                            text: '画面方向'
+                            font_name: app.cjk_font
+                            font_size: '13sp'
+                            color: 0.86, 0.9, 0.94, 1
+                            size_hint_x: None
+                            width: '68dp'
+                            text_size: self.width, self.height
+                            halign: 'left'
+                            valign: 'middle'
+                        MDSpinner:
+                            id: orient_spinner
+                            text: '自动（按视频方向）'
+                            values: ['自动（按视频方向）', '竖屏 9:16', '横屏 16:9', '跟随原视频分辨率']
+                            height: '44dp'
+                            on_text: app.on_orientation(self.text)
+                    BoxLayout:
+                        size_hint_y: None
+                        height: '44dp'
+                        spacing: dp(8)
+                        Label:
+                            text: '视频码率'
+                            font_name: app.cjk_font
+                            font_size: '13sp'
+                            color: 0.86, 0.9, 0.94, 1
+                            size_hint_x: None
+                            width: '68dp'
+                            text_size: self.width, self.height
+                            halign: 'left'
+                            valign: 'middle'
+                        MDSpinner:
+                            id: bitrate_spinner
+                            text: '16M（约 16 Mbps）'
+                            values: ['8M（约 8 Mbps）', '12M（约 12 Mbps）', '16M（约 16 Mbps）', '20M（约 20 Mbps）', '原视频码率（跟随源视频）']
+                            height: '44dp'
+                            on_text: app.on_bitrate(self.text)
+                Card:
+                    H3:
+                        text: '声音与开场'
+                    BoxLayout:
+                        size_hint_y: None
+                        height: '38dp'
+                        spacing: dp(8)
+                        Label:
+                            text: '开场轨迹卡'
+                            font_name: app.cjk_font
+                            font_size: '14sp'
+                            color: 0.925, 0.95, 0.968, 1
+                            size_hint_x: 1
+                            text_size: self.width, self.height
+                            halign: 'left'
+                            valign: 'middle'
+                        Label:
+                            id: intro_lbl
+                            text: '3.5 秒'
+                            font_name: app.cjk_font
+                            font_size: '12.5sp'
+                            color: 0.56, 0.64, 0.72, 1
+                            size_hint_x: None
+                            width: '56dp'
+                            text_size: self.width, self.height
+                            halign: 'right'
+                            valign: 'middle'
+                        Switch:
+                            id: intro_chk
+                            active: True
+                            size_hint: None, None
+                            size: dp(46), dp(24)
+                            on_active: app.on_render_opts()
+                    MSlider:
+                        id: intro_slider
+                        min: 1
+                        max: 8
+                        value: 3.5
+                        step: 0.5
+                        on_value: app.on_render_opts()
+                    BoxLayout:
+                        size_hint_y: None
+                        height: '38dp'
+                        spacing: dp(8)
+                        Label:
+                            text: '去鼻音 / 呼吸杂音'
+                            font_name: app.cjk_font
+                            font_size: '14sp'
+                            color: 0.925, 0.95, 0.968, 1
+                            size_hint_x: 1
+                            text_size: self.width, self.height
+                            halign: 'left'
+                            valign: 'middle'
+                        Label:
+                            id: gain_lbl
+                            text: '+6 dB'
+                            font_name: app.cjk_font
+                            font_size: '12.5sp'
+                            color: 0.56, 0.64, 0.72, 1
+                            size_hint_x: None
+                            width: '56dp'
+                            text_size: self.width, self.height
+                            halign: 'right'
+                            valign: 'middle'
+                        Switch:
+                            id: desniff_chk
+                            active: True
+                            size_hint: None, None
+                            size: dp(46), dp(24)
+                            on_active: app.on_render_opts()
+                    MSlider:
+                        id: gain_slider
+                        min: -6
+                        max: 15
+                        value: 6
+                        step: 1
+                        on_value: app.on_render_opts()
+                Card:
+                    H3:
+                        text: '渲染进度'
+                    ProgressBar:
+                        id: render_bar
+                        value: 0
+                        max: 100
+                        size_hint_y: None
+                        height: '12dp'
+                    Muted:
+                        id: render_status
+                        text: '就绪：设置完成后点下方按钮生成成片'
+                    MDButton:
+                        id: cancel_btn
+                        text: '取消渲染'
+                        disabled: True
+                        height: '40dp'
+                        on_press: app.cancel_render()
+        MDPrimary:
+            id: render_btn
+            text: '生成成片'
+            height: '52dp'
+            on_press: app.start_render()

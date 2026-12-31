@@ -2,6 +2,8 @@
 
 import json
 import os
+import threading
+import time
 import shutil
 import time
 
@@ -65,10 +67,17 @@ def load_layout_presets():
 def save_layout_presets(presets):
     path = layout_presets_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"version": 1, "presets": list(presets or [])}, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
+    for attempt in range(6):
+        try:
+            os.replace(tmp, path)
+            return
+        except OSError:
+            if attempt == 5:
+                raise
+            time.sleep(0.05 * (attempt + 1))
 
 
 def _safe_name(name):
@@ -183,10 +192,10 @@ class Project:
 
     def save(self):
         os.makedirs(self.root, exist_ok=True)
-        tmp = os.path.join(self.root, PROJECT_FILE + ".tmp")
+        target = os.path.join(self.root, PROJECT_FILE)
+        tmp = os.path.join(self.root, f"{PROJECT_FILE}.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}.tmp")
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(self.data, f, ensure_ascii=False, indent=2)
-        target = os.path.join(self.root, PROJECT_FILE)
         for attempt in range(6):
             try:
                 os.replace(tmp, target)

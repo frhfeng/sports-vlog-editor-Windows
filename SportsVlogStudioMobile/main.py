@@ -15,19 +15,25 @@ import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from kivy.animation import Animation
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window
 from kivy.factory import Factory
+from kivy.graphics import Color, RoundedRectangle
 from kivy.lang import Builder
 from kivy.metrics import dp
 from kivy.properties import BooleanProperty, NumericProperty, StringProperty
+from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.checkbox import CheckBox
 from kivy.uix.label import Label
-from kivy.uix.popup import Popup
+from kivy.uix.gridlayout import GridLayout
+from kivy.uix.modalview import ModalView
+from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
+from kivy.uix.widget import Widget
 from kivy.utils import platform
 
 from hud_canvas import HUDTouchCanvas
@@ -56,11 +62,58 @@ BITRATE_MAP = {"8M（约 8 Mbps）": "8M", "12M（约 12 Mbps）": "12M",
 BITRATE_REV = {v: k for k, v in BITRATE_MAP.items()}
 
 
+TAB_TITLES = {"material": "素材与数据", "layout": "HUD 布局", "cover": "封面", "export": "导出成片"}
+
+
+class TapCard(ButtonBehavior, BoxLayout):
+    """Rounded surface card that responds like a button (project list items)."""
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("orientation", "vertical")
+        kwargs.setdefault("size_hint_y", None)
+        kwargs.setdefault("height", dp(76))
+        kwargs.setdefault("padding", [dp(16), dp(12)])
+        kwargs.setdefault("spacing", dp(2))
+        super().__init__(**kwargs)
+        with self.canvas.before:
+            self._bgc = Color(0.082, 0.118, 0.173, 1)
+            self._rr = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(16)] * 4)
+        self.bind(pos=self._sync, size=self._sync)
+
+    def _sync(self, *a):
+        self._rr.pos = self.pos
+        self._rr.size = self.size
+
+    def on_state(self, *a):
+        try:
+            self._bgc.rgba = (0.118, 0.165, 0.235, 1) if self.state == "down" else (0.082, 0.118, 0.173, 1)
+        except Exception:
+            pass
+
+
+class SheetHandle(Widget):
+    """Small drag-handle pill drawn at the top of bottom sheets."""
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("size_hint", (None, None))
+        kwargs.setdefault("size", (dp(40), dp(4)))
+        kwargs.setdefault("pos_hint", {"center_x": 0.5})
+        super().__init__(**kwargs)
+        with self.canvas:
+            Color(0.35, 0.42, 0.52, 1)
+            self._rr = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(2)] * 4)
+        self.bind(pos=lambda *a: setattr(self._rr, "pos", self.pos))
+
+
 class SportsVlogMobileApp(App):
     top_safe = NumericProperty(0)
     bottom_safe = NumericProperty(0)
     cjk_font = StringProperty("SimHei")
     is_android = BooleanProperty(False)
+    bottom_nav_visible = BooleanProperty(False)
+    current_tab = StringProperty("")
+    blank_png = StringProperty("")
+    input_bg_png = StringProperty("")
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -75,6 +128,13 @@ class SportsVlogMobileApp(App):
         self.popups = []
         self.mfa_event = None
         self.mfa_answer = ""
+        self._hist = []
+        self._snack_ev = None
+        self._layout_chips = {}
+        self.preset_spinner = None
+        self.preset_sheet = None
+        self.cover_comp_box = None
+        self.cover_sheet = None
         self.is_android = platform == "android"
         self._asset_fonts = []
         if self.is_android:
@@ -89,6 +149,8 @@ class SportsVlogMobileApp(App):
                 self.cjk_font = "DroidSansFallback"
         else:
             self.cjk_font = "SimHei"
+        self.blank_png = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "blank.png")
+        self.input_bg_png = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "input_bg.png")
         self.cfg_path = os.path.join(self.user_data_dir, "config.json")
 
     def _find_asset(self, name):
@@ -133,10 +195,74 @@ class SportsVlogMobileApp(App):
         self.cover_canvas = HUDTouchCanvas(root.ids.cover_canvas_host)
         self._bind_canvas("layout", self.layout_canvas)
         self._bind_canvas("cover", self.cover_canvas)
+        try:
+            from kivy.uix.screenmanager import NoTransition
+            root.ids.sm.transition = NoTransition()
+        except Exception:
+            pass
+        root.ids.sm.bind(current=self._on_screen_change)
+        self._apply_chrome("home", root=root)
         Window.bind(on_keyboard=self._on_key)
         self._detect_safe_area()
         Clock.schedule_once(lambda dt: self._startup(), 0.4)
         return root
+
+    # ------------------------------------------------------------------ navigation / chrome
+    def _on_screen_change(self, sm, name):
+        self._apply_chrome(name)
+
+    def _apply_chrome(self, name, root=None):
+        root = root or self.root
+        if root is None:
+            return
+        ids = root.ids
+        is_home = name == "home"
+        self.bottom_nav_visible = (not is_home) and (self.project is not None)
+        self.current_tab = name if name in TAB_TITLES else ""
+        ids.appbar_back_btn.text = "" if is_home else "<"
+        ids.appbar_back_btn.disabled = is_home
+        ids.appbar_more_btn.text = "打开" if is_home else "..."
+        if is_home:
+            ids.appbar_title.text = "运动 Vlog"
+            ids.appbar_sub.text = "把跑步数据剪进视频"
+        else:
+            ids.appbar_title.text = self.project.title if self.project else "项目"
+            ids.appbar_sub.text = TAB_TITLES.get(name, "")
+
+    def nav(self, name):
+        sm = self.root.ids.sm
+        cur = sm.current
+        if name == cur:
+            self._apply_chrome(name)
+            return
+        if name == "home":
+            self._hist = []
+        elif cur and cur != "home":
+            self._hist.append(cur)
+            if len(self._hist) > 12:
+                self._hist = self._hist[-12:]
+        sm.current = name
+
+    def on_more(self):
+        if self.root.ids.sm.current == "home":
+            self.open_project_dialog()
+        else:
+            self.open_project_menu()
+
+    def on_enter(self, which):
+        if which == "home":
+            self.refresh_home()
+        elif which == "material":
+            self._update_weather_label()
+        elif which == "layout":
+            if self.project and self.project.has_fit:
+                self.refresh_layout_frame()
+        elif which == "cover":
+            p = self.project
+            if p and p.has_fit and p.clip_infos():
+                self.refresh_cover_frame()
+        elif which == "export":
+            self.refresh_export()
 
     def _detect_safe_area(self):
         if not self.is_android:
@@ -163,15 +289,17 @@ class SportsVlogMobileApp(App):
         if key != 27:
             return False
         if self.popups:
-            self.popups[-1].dismiss()
+            try:
+                self.popups[-1].dismiss()
+            except Exception:
+                pass
             return True
         sm = self.root.ids.sm
-        if sm.current != "welcome":
-            sm.current = "welcome"
-            self.refresh_welcome()
+        if sm.current != "home":
+            target = self._hist.pop() if self._hist else "home"
+            sm.current = target
             return True
-        self.stop()
-        return True
+        return False
 
     def go_back(self):
         self._on_key(Window, 27, 0, "", [])
@@ -240,55 +368,128 @@ class SportsVlogMobileApp(App):
             pass
 
     def toast(self, text, title="提示"):
+        """Lightweight snackbar above the bottom navigation."""
         def job(dt):
-            box = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(10))
-            from kivy.uix.scrollview import ScrollView
-            sc = ScrollView(size_hint_y=1)
-            lbl = Factory.MDLabel(text=str(text)[:600], size_hint_y=None, height=dp(160))
-            lbl.bind(texture_size=lambda inst, val: setattr(inst, "height", max(dp(60), val[1] + dp(12))))
-            sc.add_widget(lbl)
-            box.add_widget(sc)
-            btn = Factory.MDPrimary(text="确定", size_hint_y=None, height=dp(44))
-            box.add_widget(btn)
-            pop = self.popup(title, box, (dp(360), dp(260)))
-            btn.bind(on_press=lambda *a: pop.dismiss())
+            try:
+                root = self.root
+                if root is None:
+                    return
+                sb = root.ids.snackbar
+                lbl = root.ids.snack_lbl
+                msg = str(text)
+                lbl.text = msg
+                w = min(root.width - dp(28), dp(480))
+                sb.width = w
+                lbl.text_size = (w - dp(32), None)
+                h = max(dp(46), lbl.texture_size[1] + dp(24))
+                sb.height = h
+                if self.bottom_nav_visible:
+                    y = dp(58) + self.bottom_safe + dp(10)
+                else:
+                    y = self.bottom_safe + dp(20)
+                sb.pos = ((root.width - w) / 2.0, y)
+                sb.opacity = 1
+                Animation.cancel_all(sb, "opacity")
+                if self._snack_ev:
+                    try:
+                        self._snack_ev.cancel()
+                    except Exception:
+                        pass
+                delay = 3.2 if len(msg) <= 34 else 5.2
+                self._snack_ev = Clock.schedule_once(self._hide_snack, delay)
+            except Exception:
+                traceback.print_exc()
         Clock.schedule_once(job, 0)
 
+    def _hide_snack(self, dt):
+        try:
+            sb = self.root.ids.snackbar
+            Animation(opacity=0, d=0.25).start(sb)
+        except Exception:
+            pass
+
+    def bottom_sheet(self, title, content, height=None):
+        """Bottom-anchored modal sheet with handle, title, close button and scrollable body."""
+        win_h = Window.height or 800
+        sheet = BoxLayout(orientation="vertical", padding=[dp(16), dp(10), dp(16), dp(16)], spacing=dp(10))
+        with sheet.canvas.before:
+            Color(0.086, 0.125, 0.184, 1)
+            rr = RoundedRectangle(pos=sheet.pos, size=sheet.size, radius=[dp(20)] * 4)
+        sheet.bind(pos=lambda w, *a: setattr(rr, "pos", w.pos),
+                   size=lambda w, *a: setattr(rr, "size", w.size))
+        sheet.add_widget(SheetHandle())
+        row = BoxLayout(size_hint_y=None, height=dp(28), spacing=dp(8))
+        row.add_widget(Factory.H2(text=title))
+        b_close = Factory.GhostBtn(text="关闭", size_hint_x=None, width=dp(56), height=dp(28))
+        row.add_widget(b_close)
+        sheet.add_widget(row)
+        try:
+            content.size_hint_x = 1
+            content.size_hint_y = None
+            content.bind(minimum_height=content.setter("height"))
+        except Exception:
+            pass
+        sv = ScrollView(do_mouse_wheel=True, bar_width=dp(3))
+        sv.add_widget(content)
+        sheet.add_widget(sv)
+        modal = ModalView(size_hint=(1, None), height=height or dp(280), pos_hint={"x": 0, "y": 0},
+                          background_color=(0, 0, 0, 0), overlay_color=(0, 0, 0, 0.55),
+                          border=(0, 0, 0, 0), auto_dismiss=True)
+        modal.add_widget(sheet)
+        self.popups.append(modal)
+        modal.bind(on_dismiss=lambda inst: self.popups.remove(inst) if inst in self.popups else None)
+        b_close.bind(on_press=lambda *a: modal.dismiss())
+        modal.open()
+
+        def fit(dt):
+            try:
+                if height is None:
+                    want = content.height + dp(112)
+                    modal.height = min(win_h * 0.86, max(dp(210), want))
+            except Exception:
+                pass
+        Clock.schedule_once(fit, 0.05)
+        return modal
+
     def popup(self, title, content, size=None):
-        pop = Popup(title=title, content=content, size_hint=(None, None),
-                    size=size or (dp(360), dp(280)), background_color=(0.06, 0.11, 0.18, 1))
-        pop.bind(on_dismiss=lambda inst: self.popups.remove(inst) if inst in self.popups else None)
-        self.popups.append(pop)
-        pop.open()
-        return pop
+        """Backward-compatible helper: every popup is now a bottom sheet."""
+        h = None
+        if size:
+            try:
+                h = min(Window.height * 0.86, float(size[1]) + dp(70))
+            except Exception:
+                h = None
+        return self.bottom_sheet(title, content, height=h)
 
     def input_dialog(self, title, hint, default="", on_ok=None):
-        box = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(10))
+        box = BoxLayout(orientation="vertical", spacing=dp(10))
         ti = Factory.MDInput(text=default or "", hint_text=hint)
         box.add_widget(ti)
-        row = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(8))
-        b_ok = Factory.MDPrimary(text="确定")
+        row = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(8))
         b_no = Factory.MDButton(text="取消")
-        row.add_widget(b_ok); row.add_widget(b_no)
+        b_ok = Factory.MDPrimary(text="确定")
+        row.add_widget(b_no)
+        row.add_widget(b_ok)
         box.add_widget(row)
-        pop = self.popup(title, box, (dp(360), dp(190)))
-        b_ok.bind(on_press=lambda *a: (pop.dismiss(), on_ok(ti.text.strip()) if on_ok else None))
-        b_no.bind(on_press=lambda *a: pop.dismiss())
-        Clock.schedule_once(lambda dt: setattr(ti, "focus", True), 0.1)
-        return pop
+        sheet = self.bottom_sheet(title, box, height=dp(230))
+        b_ok.bind(on_press=lambda *a: (sheet.dismiss(), on_ok(ti.text.strip()) if on_ok else None))
+        b_no.bind(on_press=lambda *a: sheet.dismiss())
+        Clock.schedule_once(lambda dt: setattr(ti, "focus", True), 0.25)
+        return sheet
 
     def confirm_dialog(self, title, message, on_yes):
-        box = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(10))
-        box.add_widget(Factory.MDLabel(text=message, size_hint_y=None, height=dp(90)))
-        row = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(8))
-        b_yes = Factory.MDPrimary(text="确定")
+        box = BoxLayout(orientation="vertical", spacing=dp(10))
+        box.add_widget(Factory.MDLabel(text=message))
+        row = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(8))
         b_no = Factory.MDButton(text="取消")
-        row.add_widget(b_yes); row.add_widget(b_no)
+        b_yes = Factory.MDPrimary(text="确定")
+        row.add_widget(b_no)
+        row.add_widget(b_yes)
         box.add_widget(row)
-        pop = self.popup(title, box, (dp(340), dp(200)))
-        b_yes.bind(on_press=lambda *a: (pop.dismiss(), on_yes()))
-        b_no.bind(on_press=lambda *a: pop.dismiss())
-        return pop
+        sheet = self.bottom_sheet(title, box, height=dp(240))
+        b_yes.bind(on_press=lambda *a: (sheet.dismiss(), on_yes()))
+        b_no.bind(on_press=lambda *a: sheet.dismiss())
+        return sheet
 
     def run_bg(self, fn, done=None, busy_status=None):
         def worker():
@@ -315,16 +516,64 @@ class SportsVlogMobileApp(App):
         if last and os.path.isdir(last):
             try:
                 self.load_project(pj.Project.open(last))
+                return
             except Exception:
-                self.root.ids.sm.current = "welcome"
-        else:
-            self.root.ids.sm.current = "welcome"
-        self.refresh_welcome()
+                pass
+        self.root.ids.sm.current = "home"
+        self._apply_chrome("home")
+        self.refresh_home()
 
     def refresh_welcome(self):
-        cfg = self.load_cfg()
-        last = cfg.get("last_project")
-        self.root.ids.welcome_status.text = f"最近项目：{last}" if last else "还没有项目，点上方新建。"
+        self.refresh_home()
+
+    def _center_label(self, text, size="13.5sp", color=(0.93, 0.95, 0.97, 1), h=None, bold=False):
+        lbl = Label(text=text, font_name=self.cjk_font, font_size=size, color=color, bold=bold,
+                    halign="center", valign="middle", size_hint_y=None,
+                    height=h or dp(24))
+        lbl.bind(size=lambda w, sz: setattr(w, "text_size", (sz[0], sz[1])))
+        return lbl
+
+    def refresh_home(self):
+        lst = self.root.ids.home_list
+        lst.clear_widgets()
+        projs = []
+        root = self.projects_root()
+        try:
+            names = os.listdir(root)
+        except Exception:
+            names = []
+        for name in names:
+            d = os.path.join(root, name)
+            pjf = os.path.join(d, "project.json")
+            if not os.path.isfile(pjf):
+                continue
+            try:
+                with open(pjf, encoding="utf-8") as f:
+                    data = json.load(f)
+                title = data.get("title") or name
+                clips = len(data.get("clips") or [])
+                has_fit = bool(data.get("fit"))
+                mtime = os.path.getmtime(pjf)
+                projs.append((mtime, d, title, clips, has_fit))
+            except Exception:
+                continue
+        projs.sort(key=lambda x: -x[0])
+        if not projs:
+            card = Factory.Card()
+            card.padding = [dp(18), dp(24), dp(18), dp(24)]
+            card.add_widget(self._center_label("还没有项目", "17sp", bold=True, h=dp(30)))
+            card.add_widget(self._center_label("点右下角「新建项目」，导入视频和 FIT 后开始创作。",
+                                               "13sp", color=(0.56, 0.64, 0.72, 1), h=dp(42)))
+            lst.add_widget(card)
+            return
+        for mtime, d, title, clips, has_fit in projs:
+            card = TapCard()
+            card.add_widget(Factory.MDLabel(text=title, bold=True, font_size="16sp"))
+            state = "FIT 已导入" if has_fit else "未导入 FIT"
+            when = time.strftime("%m-%d %H:%M", time.localtime(mtime))
+            card.add_widget(Factory.Muted(text=f"{clips} 段视频 · {state} · {when}"))
+            card.bind(on_release=lambda *a, path=d: self._open_project_path(path))
+            lst.add_widget(card)
 
     # ------------------------------------------------------------------ project
     def projects_root(self):
@@ -357,27 +606,32 @@ class SportsVlogMobileApp(App):
             self.toast(str(exc))
 
     def open_project_menu(self):
-        box = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(8))
-        for label, cb in [("新建项目", lambda *a: (pop.dismiss(), self.new_project_dialog())),
-                          ("打开项目", lambda *a: (pop.dismiss(), self.open_project_dialog())),
-                          ("返回欢迎页", lambda *a: (pop.dismiss(), setattr(self.root.ids.sm, "current", "welcome")))]:
+        box = BoxLayout(orientation="vertical", spacing=dp(8))
+        items = [("新建项目…", lambda: self.new_project_dialog()),
+                 ("打开项目路径…", lambda: self.open_project_dialog()),
+                 ("返回首页", lambda: self.nav("home"))]
+        holder = {}
+        sheet = self.bottom_sheet("项目管理", box, height=dp(280))
+        for label, cb in items:
             b = Factory.MDButton(text=label)
-            b.bind(on_press=cb)
+            b.bind(on_press=lambda *a, fn=cb: (sheet.dismiss(), Clock.schedule_once(lambda dt: fn(), 0.15)))
             box.add_widget(b)
-        pop = self.popup("项目管理", box, (dp(300), dp(230)))
 
     def load_project(self, project):
         self.project = project
         self.layout_scene = None
         self.layout_scene_key = None
         self.cover_base_cache = (None, None)
+        self._hist = []
         cfg = self.load_cfg()
         cfg["last_project"] = project.root
         self.save_cfg(cfg)
-        self.root.ids.sm.current = "material"
         self.refresh_material()
         self.refresh_layout()
         self.refresh_cover()
+        self.root.ids.sm.current = "material"
+        self._hist = []
+        self._apply_chrome("material")
         if project.has_fit and not project.weather_samples():
             self.fetch_weather(False)
 
@@ -385,38 +639,52 @@ class SportsVlogMobileApp(App):
         if self.project and text.strip():
             self.project.set_title(text.strip())
             self.refresh_material()
+            self._apply_chrome(self.root.ids.sm.current)
+
+    def on_title_focus(self, focus):
+        if not focus and self.project:
+            txt = self.root.ids.title_input.text.strip()
+            if txt and txt != self.project.title:
+                self.update_title(txt)
 
     def refresh_material(self):
         p = self.project
         if not p:
             return
-        self.root.ids.title_input.text = p.title
-        box = self.root.ids.clip_list_box
+        ids = self.root.ids
+        if ids.title_input.text != p.title:
+            ids.title_input.text = p.title
+        clips = p.clip_infos()
+        box = ids.clip_list_box
         box.clear_widgets()
-        for c in p.clip_infos():
-            row = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
-            row.add_widget(Factory.MDLabel(text=f"{c['name']} · {c['duration']:.1f}s", size_hint_x=1))
-            b = Factory.MDButton(text="移除", size_hint_x=None, width=dp(70))
+        ids.clip_count.text = f"{len(clips)} 段"
+        ids.clip_empty.opacity = 0 if clips else 1
+        for c in clips:
+            row = BoxLayout(size_hint_y=None, height=dp(42), spacing=dp(8))
+            row.add_widget(Factory.RowLabel(text=str(c["name"])))
+            row.add_widget(Factory.RowValue(text=f"{c['duration']:.1f}s"))
+            b = Factory.MDButton(text="移除", size_hint_x=None, width=dp(58), height=dp(34))
             b.bind(on_press=lambda *a, name=c["name"]: self.remove_clip(name))
             row.add_widget(b)
             box.add_widget(row)
         if p.has_fit:
             try:
                 fs = p.fit_summary()
-                self.root.ids.fit_summary.text = (
+                ids.fit_summary.text = (
                     f"{fs['distance_km']:.2f} 公里 · 配速 {fs['pace']} · 心率 {fs['hr'] or '--'} · "
-                    f"步频 {fs['cadence'] or '--'} · 功率 {fs['power'] or '--'}W · {fs['date_local']}")
+                    f"步频 {fs['cadence'] or '--'} · 功率 {fs['power'] or '--'}W\n{fs['date_local']}")
             except Exception as exc:
-                self.root.ids.fit_summary.text = f"FIT 读取失败：{exc}"
+                ids.fit_summary.text = f"FIT 读取失败：{exc}"
         else:
-            self.root.ids.fit_summary.text = "尚未导入 FIT 数据"
-        self.root.ids.orient_spinner.text = ORIENT_REV.get(p.data.get("orientation", "auto"), ORIENT_MAP["自动（按视频方向）"])
+            ids.fit_summary.text = "尚未导入 FIT 数据 — 选择 .fit 文件，或从 Garmin 账号读取活动。"
+        ids.orient_spinner.text = ORIENT_REV.get(p.data.get("orientation", "auto"), ORIENT_MAP["自动（按视频方向）"])
         opt = p.options()
-        self.root.ids.bitrate_spinner.text = BITRATE_REV.get(opt.get("bitrate", "16M"), BITRATE_REV["16M"])
-        self.root.ids.intro_chk.active = bool(opt.get("intro_card", True))
-        self.root.ids.intro_slider.value = float(opt.get("intro_seconds", 3.5))
-        self.root.ids.desniff_chk.active = bool(opt.get("desniff", True))
-        self.root.ids.gain_slider.value = float(opt.get("gain_db", 6.0))
+        ids.bitrate_spinner.text = BITRATE_REV.get(opt.get("bitrate", "16M"), BITRATE_REV["16M"])
+        ids.intro_chk.active = bool(opt.get("intro_card", True))
+        ids.intro_slider.value = float(opt.get("intro_seconds", 3.5))
+        ids.desniff_chk.active = bool(opt.get("desniff", True))
+        ids.gain_slider.value = float(opt.get("gain_db", 6.0))
+        self.refresh_export()
 
     def remove_clip(self, name):
         if self.project:
@@ -472,15 +740,36 @@ class SportsVlogMobileApp(App):
     def pick_clips(self):
         paths = self.pick_paths(multiple=True, fit=False)
         if paths:
-            self.root.ids.clip_path_input.text = paths[0]
             self._add_clips(paths)
 
-    def add_clip_from_input(self):
-        path = self.root.ids.clip_path_input.text.strip()
+    def add_clip_path(self, path):
+        path = (path or "").strip()
         if path and os.path.exists(path):
             self._add_clips([path])
         else:
-            self.toast("请输入已存在的视频路径，或点「选文件」选择")
+            self.toast("路径不存在，请检查后再试")
+
+    def open_add_clip_sheet(self):
+        if not self.project:
+            self.toast("请先新建或打开项目")
+            return
+        box = BoxLayout(orientation="vertical", spacing=dp(10))
+        b_pick = Factory.MDPrimary(text="从手机选择视频")
+        ti = Factory.MDInput(hint_text="或输入视频文件完整路径")
+        b_add = Factory.MDButton(text="按路径添加")
+        box.add_widget(b_pick)
+        box.add_widget(ti)
+        box.add_widget(b_add)
+        sheet = self.bottom_sheet("添加视频片段", box, height=dp(270))
+        def do_pick(*a):
+            sheet.dismiss()
+            Clock.schedule_once(lambda dt: self.pick_clips(), 0.25)
+        def do_add(*a):
+            path = ti.text.strip()
+            sheet.dismiss()
+            self.add_clip_path(path)
+        b_pick.bind(on_press=do_pick)
+        b_add.bind(on_press=do_add)
 
     def _add_clips(self, paths):
         if not self.project:
@@ -491,35 +780,57 @@ class SportsVlogMobileApp(App):
             self.refresh_material(); self.refresh_layout(); self.refresh_cover()
             self.toast(f"已添加 {len(paths)} 个视频片段")
         except Exception as exc:
-            self.toast(str(exc))
+            self.toast(f"添加失败：{exc}")
 
     def pick_fit(self):
         paths = self.pick_paths(multiple=False, fit=True)
         if paths:
-            self.root.ids.fit_path_input.text = paths[0]
             self._import_fit(paths[0])
 
-    def import_fit_from_input(self):
-        path = self.root.ids.fit_path_input.text.strip()
+    def import_fit_path(self, path):
+        path = (path or "").strip()
         if path and os.path.exists(path):
             self._import_fit(path)
         else:
-            self.toast("请输入已存在的 .fit 路径，或点「选文件」选择")
+            self.toast("路径不存在，请检查后再试")
+
+    def open_fit_path_sheet(self):
+        if not self.project:
+            self.toast("请先新建或打开项目")
+            return
+        box = BoxLayout(orientation="vertical", spacing=dp(10))
+        box.add_widget(Factory.Muted(text="输入 .fit 文件的完整路径"))
+        ti = Factory.MDInput(hint_text="/sdcard/Download/xxx.fit")
+        b_ok = Factory.MDPrimary(text="导入")
+        box.add_widget(ti)
+        box.add_widget(b_ok)
+        sheet = self.bottom_sheet("FIT 文件路径", box, height=dp(250))
+        def do_ok(*a):
+            path = ti.text.strip()
+            sheet.dismiss()
+            Clock.schedule_once(lambda dt: self.import_fit_path(path), 0.15)
+        b_ok.bind(on_press=do_ok)
 
     def _import_fit(self, path):
         if not self.project:
             self.toast("请先新建或打开项目")
             return
-        try:
+        self.toast("正在解析 FIT…")
+        def job():
             self.project.set_fit(path)
             self.project.load_fit()
+            return True
+        def done(res, err):
+            if err:
+                self.project.data["fit"] = None
+                self.project.save()
+                self.refresh_material()
+                self.toast(f"FIT 解析失败：{err}")
+                return
             self.refresh_material(); self.refresh_layout(); self.refresh_cover()
             self.fetch_weather(False)
             self.toast("FIT 导入成功，正在获取天气")
-        except Exception as exc:
-            self.project.data["fit"] = None
-            self.project.save()
-            self.toast(f"FIT 解析失败：{exc}", "错误")
+        self.run_bg(job, done)
 
     # ------------------------------------------------------------------ Garmin
     def garmin_dialog(self):
@@ -527,18 +838,16 @@ class SportsVlogMobileApp(App):
             self.toast("请先新建或打开项目")
             return
         cfg = self.load_cfg()
-        box = BoxLayout(orientation="vertical", padding=dp(14), spacing=dp(8))
+        box = BoxLayout(orientation="vertical", spacing=dp(10))
         region = Factory.MDSpinner(text="中国区（garmin.cn）" if cfg.get("garmin_cn", True) else "国际区（garmin.com）",
                                    values=["中国区（garmin.cn）", "国际区（garmin.com）"])
         email = Factory.MDInput(text=cfg.get("garmin_email", ""), hint_text="Garmin 邮箱")
         pwd = Factory.MDInput(text="", hint_text="密码（可留空复用已保存会话）", password=True)
-        status = Factory.MDLabel(text="登录后读取最近 20 条活动", size_hint_y=None, height=dp(44))
+        status = Factory.MDLabel(text="登录后读取最近 20 条活动；凭据只用于本次登录，不会上传到别处。")
         b_login = Factory.MDPrimary(text="登录并读取活动")
-        b_close = Factory.MDButton(text="关闭")
-        box.add_widget(region); box.add_widget(email); box.add_widget(pwd)
-        box.add_widget(status); box.add_widget(b_login); box.add_widget(b_close)
-        pop = self.popup("Garmin 账号", box, (dp(360), dp(330)))
-        b_close.bind(on_press=lambda *a: pop.dismiss())
+        for w in (region, email, pwd, status, b_login):
+            box.add_widget(w)
+        sheet = self.bottom_sheet("Garmin 账号", box, height=dp(430))
 
         def ask_mfa():
             self.mfa_event = threading.Event()
@@ -558,40 +867,46 @@ class SportsVlogMobileApp(App):
                 status.text = f"登录失败：{err}"
                 return
             c, acts = res
-            self._garmin_activities(c, acts, pop)
+            sheet.dismiss()
+            Clock.schedule_once(lambda dt: self._garmin_activities(c, acts), 0.2)
+
         b_login.bind(on_press=lambda *a: (setattr(status, "text", "登录中…"), self.run_bg(login_job, done)))
 
     def _mfa_dialog(self):
-        box = BoxLayout(orientation="vertical", padding=dp(14), spacing=dp(8))
+        box = BoxLayout(orientation="vertical", spacing=dp(10))
         ti = Factory.MDInput(hint_text="输入两步验证码")
         b = Factory.MDPrimary(text="提交")
-        box.add_widget(ti); box.add_widget(b)
-        pop = self.popup("两步验证", box, (dp(320), dp(160)))
+        box.add_widget(ti)
+        box.add_widget(b)
+        sheet = self.bottom_sheet("两步验证", box, height=dp(230))
         def submit(*a):
             self.mfa_answer = ti.text.strip()
-            pop.dismiss()
+            sheet.dismiss()
             if self.mfa_event:
                 self.mfa_event.set()
         b.bind(on_press=submit)
 
-    def _garmin_activities(self, client, acts, parent_pop):
-        box = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(6))
-        box.add_widget(Factory.MDLabel(text=f"最近 {len(acts)} 条活动，选择下载 FIT", size_hint_y=None, height=dp(30)))
-        sc = Factory.ScrollView()
-        inner = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+    def _garmin_activities(self, client, acts, parent_pop=None):
+        if parent_pop is not None:
+            try:
+                parent_pop.dismiss()
+            except Exception:
+                pass
+        box = BoxLayout(orientation="vertical", spacing=dp(8))
+        box.add_widget(Factory.Muted(text=f"最近 {len(acts)} 条活动，点选下载 FIT"))
+        inner = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(6))
         inner.bind(minimum_height=inner.setter("height"))
+        holder = {}
         for a in acts:
-            b = Factory.MDButton(text=f"{a['start_local']}  {a['name']}  {a['distance_km']:.2f} 公里",
-                                 size_hint_y=None, height=dp(44))
-            b.bind(on_press=lambda *x, aid=a["id"]: self._download_garmin(client, aid, pop))
+            b = Factory.MDButton(text=f"{a['start_local']}  {a['name']}  {a['distance_km']:.2f} km", height=dp(46))
+            b.bind(on_press=lambda *x, aid=a["id"]: self._download_garmin(client, aid, holder.get("sheet")))
             inner.add_widget(b)
+        sc = ScrollView(size_hint_y=None, do_mouse_wheel=True, bar_width=dp(3),
+                        height=min(dp(400), max(dp(120), len(acts) * dp(54) + dp(8))))
         sc.add_widget(inner)
         box.add_widget(sc)
-        b_close = Factory.MDButton(text="关闭")
-        box.add_widget(b_close)
-        pop = self.popup("选择活动", box, (dp(360), dp(440)))
-        b_close.bind(on_press=lambda *a: pop.dismiss())
-        parent_pop.dismiss()
+        sheet = self.bottom_sheet("选择活动", box, height=min(Window.height * 0.8, dp(560)))
+        holder["sheet"] = sheet
 
     def _download_garmin(self, client, aid, pop):
         def job():
@@ -603,10 +918,45 @@ class SportsVlogMobileApp(App):
             return path
         def done(res, err):
             if not err:
-                pop.dismiss()
+                try:
+                    if pop is not None:
+                        pop.dismiss()
+                except Exception:
+                    pass
                 self._import_fit(res)
         self.toast("正在下载 FIT…")
         self.run_bg(job, done)
+
+    def refresh_export(self):
+        p = self.project
+        if not p:
+            return
+        ids = self.root.ids
+        try:
+            clips = p.clip_infos()
+        except Exception:
+            clips = []
+        has_fit = bool(p.has_fit)
+        ok = (0.18, 0.88, 0.72, 1)
+        dim = (0.56, 0.64, 0.72, 1)
+        ids.export_check_clips.text = ("● " if clips else "○ ") + f"视频片段：{len(clips)} 段"
+        ids.export_check_clips.color = ok if clips else dim
+        ids.export_check_fit.text = "● 运动数据：FIT 已导入" if has_fit else "○ 运动数据：尚未导入 FIT"
+        ids.export_check_fit.color = ok if has_fit else dim
+        if clips and has_fit:
+            dur = sum(float(c.get("duration") or 0.0) for c in clips)
+            opt = p.options()
+            if opt.get("intro_card", True):
+                dur += float(opt.get("intro_seconds", 3.5))
+            ids.export_summary.text = (
+                f"预计成片时长 {int(dur // 60)}:{int(dur % 60):02d} · 生成后自动保存到相册 Movies/SportsVlogStudio")
+        else:
+            missing = []
+            if not clips:
+                missing.append("视频片段")
+            if not has_fit:
+                missing.append("FIT 运动数据")
+            ids.export_summary.text = "还缺：" + "、".join(missing) + "。可回到「素材」页补充。"
 
     # ------------------------------------------------------------------ render options / render
     def on_orientation(self, text):
@@ -773,14 +1123,18 @@ class SportsVlogMobileApp(App):
         self._canvas_need_sprites(which, [name])
         self._canvas_changed(which)
 
-    def toggle_multi(self, which):
+    def set_multi(self, which, state):
         c = self.layout_canvas if which == "layout" else self.cover_canvas
-        c.multi_mode = not c.multi_mode
-        self.toast("已开启多选；点选多个组件后可一起拖动" if c.multi_mode else "已切回单选模式")
+        on = state == "down"
+        if c.multi_mode == on:
+            return
+        c.multi_mode = on
+        self.toast("多选已开启：依次点选组件后可一起拖动 / 缩放" if on else "已切回单选模式")
 
     def toggle_snap(self, which):
         c = self.layout_canvas if which == "layout" else self.cover_canvas
-        c.snap_enabled = self.root.ids[which + "_snap_chk"].active
+        chk = self.root.ids[which + "_snap_chk"]
+        c.snap_enabled = chk.state == "down"
 
     def scale_selected(self, which, factor):
         c = self.layout_canvas if which == "layout" else self.cover_canvas
@@ -828,19 +1182,17 @@ class SportsVlogMobileApp(App):
         clips = p.clip_infos()
         sp = self.root.ids.layout_clip_spinner
         sp.values = [c["name"] for c in clips] or ["（无片段）"]
-        if clips:
-            sp.text = clips[0]["name"]
+        sp.text = clips[0]["name"] if clips else "（无片段）"
         box = self.root.ids.layout_comp_box
         box.clear_widgets()
         lay = p.layout_for(p.resolved_orientation())
+        self._layout_chips = {}
         for key in C.COMPONENT_KEYS:
-            row = BoxLayout(size_hint_y=None, height=dp(40))
-            cb = CheckBox(active=bool(lay[key].get("visible", True)), size_hint_x=None, width=dp(44))
-            cb.bind(active=lambda inst, val, k=key: self._toggle_layout_comp(k, val))
-            row.add_widget(cb)
-            row.add_widget(Factory.MDLabel(text=C.COMPONENT_LABELS[key], size_hint_x=1))
-            box.add_widget(row)
-        self._update_weather_label()
+            chip = Factory.Chip(text=C.COMPONENT_LABELS[key])
+            chip.state = "down" if lay[key].get("visible", True) else "normal"
+            chip.bind(on_state=lambda inst, st, k=key: self._toggle_layout_comp(k, st == "down"))
+            box.add_widget(chip)
+            self._layout_chips[key] = chip
         self.refresh_presets()
         self.refresh_layout_frame()
 
@@ -919,19 +1271,51 @@ class SportsVlogMobileApp(App):
         return [x for x in pj.load_layout_presets() if x.get("orientation") == ori]
 
     def refresh_presets(self):
+        sp = getattr(self, "preset_spinner", None)
+        if sp is None:
+            return
         items = self._preset_items()
-        sp = self.root.ids.preset_spinner
-        sp.values = [x["name"] for x in items] or ["（暂无已保存方案）"]
-        sp.text = sp.values[0]
+        names = [x["name"] for x in items] or ["（暂无已保存方案）"]
+        sp.values = names
+        if sp.text not in names:
+            sp.text = names[0]
+
+    def open_preset_sheet(self):
+        if not self.project:
+            return
+        box = BoxLayout(orientation="vertical", spacing=dp(10))
+        box.add_widget(Factory.Muted(text="保存当前布局，或加载已保存的方案（按屏幕方向区分）。"))
+        sp = Factory.MDSpinner()
+        box.add_widget(sp)
+        row = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(8))
+        b_save = Factory.MDButton(text="保存当前布局")
+        b_load = Factory.MDPrimary(text="加载所选")
+        row.add_widget(b_save)
+        row.add_widget(b_load)
+        box.add_widget(row)
+        b_del = Factory.MDButton(text="删除所选方案")
+        box.add_widget(b_del)
+        self.preset_spinner = sp
+        sheet = self.bottom_sheet("布局方案", box, height=dp(330))
+        sheet.bind(on_dismiss=lambda *a: setattr(self, "preset_spinner", None))
+        self.refresh_presets()
+        b_save.bind(on_press=lambda *a: self.save_preset())
+        b_load.bind(on_press=lambda *a: (self.load_preset(), sheet.dismiss()))
+        b_del.bind(on_press=lambda *a: self.delete_preset())
 
     def save_preset(self):
         p = self.project
         if not p:
             return
         items = self._preset_items()
+        default = "我的方案"
+        try:
+            if items and self.preset_spinner is not None and not self.preset_spinner.text.startswith("（"):
+                default = self.preset_spinner.text
+        except Exception:
+            pass
         self.input_dialog("保存布局方案", "输入方案名称（同方向同名将询问覆盖）",
-                          default=self.root.ids.preset_spinner.text if items else "我的方案",
-                          on_ok=lambda name: self._save_preset_named(name))
+                          default=default, on_ok=lambda name: self._save_preset_named(name))
 
     def _save_preset_named(self, name):
         p = self.project
@@ -959,7 +1343,7 @@ class SportsVlogMobileApp(App):
         p = self.project
         if not p:
             return
-        name = self.root.ids.preset_spinner.text
+        name = self.preset_spinner.text if self.preset_spinner is not None else ""
         ori = p.resolved_orientation()
         rec = next((x for x in pj.load_layout_presets() if x.get("orientation") == ori and x.get("name") == name), None)
         if not rec:
@@ -973,7 +1357,7 @@ class SportsVlogMobileApp(App):
 
     def delete_preset(self):
         p = self.project
-        name = self.root.ids.preset_spinner.text
+        name = self.preset_spinner.text if self.preset_spinner is not None else ""
         if not p or not self._preset_items() or name.startswith("（"):
             self.toast("没有可删除的方案")
             return
@@ -1095,31 +1479,55 @@ class SportsVlogMobileApp(App):
         clips = p.clip_infos()
         sp = self.root.ids.cover_clip_spinner
         sp.values = [c["name"] for c in clips] or ["（无片段）"]
-        if clips:
-            sp.text = clips[0]["name"]
-        box = self.root.ids.cover_comp_box
-        box.clear_widgets()
+        sp.text = clips[0]["name"] if clips else "（无片段）"
+        ids = self.root.ids
         cfg = p.cover_cfg()
         aspect = cfg.get("aspect") or "9:16"
-        lay = self._current_cover_comp_layout(aspect)
-        for title, keys, labels in [
-            ("封面原元素", cv.COVER_ORIG_KEYS, cv.COVER_ORIG_LABELS),
-            ("原数据栏（逐项开关）", cv.COVER_STAT_KEYS, cv.COVER_STAT_LABELS),
-            ("汇总指标（全程口径）", cv.COVER_HUD_KEYS, cv.COVER_HUD_LABELS),
-        ]:
-            box.add_widget(Factory.MDLabel(text=title, size_hint_y=None, height=dp(26)))
-            row = None
-            for i, k in enumerate(keys):
-                if i % 2 == 0:
-                    row = BoxLayout(size_hint_y=None, height=dp(40))
-                    box.add_widget(row)
-                cb = CheckBox(active=bool(lay[k].get("visible", False)), size_hint_x=None, width=dp(44))
-                cb.bind(active=lambda inst, val, key=k: self._toggle_cover_comp(key, val))
-                row.add_widget(cb)
-                row.add_widget(Factory.MDLabel(text=labels[k], size_hint_x=1))
-        self.root.ids.cover_title_input.text = cfg.get("title") or p.title
-        self.root.ids.cover_aspect_spinner.text = aspect
+        if ids.cover_aspect_spinner.text != aspect:
+            ids.cover_aspect_spinner.text = aspect
+        want_title = cfg.get("title") or p.title
+        if ids.cover_title_input.text != want_title:
+            ids.cover_title_input.text = want_title
         self.on_cover_clip()
+        self._refresh_cover_comp_sheet()
+
+    def open_cover_comp_sheet(self):
+        if not self.project:
+            return
+        if not self.project.has_fit:
+            self.toast("请先导入 FIT 数据，再调整封面组件")
+            return
+        box = BoxLayout(orientation="vertical", spacing=dp(10))
+        self.cover_comp_box = box
+        sheet = self.bottom_sheet("封面组件", box, height=Window.height * 0.72)
+        def _closed(*a):
+            self.cover_comp_box = None
+        sheet.bind(on_dismiss=_closed)
+        self._refresh_cover_comp_sheet()
+
+    def _refresh_cover_comp_sheet(self):
+        box = getattr(self, "cover_comp_box", None)
+        if box is None:
+            return
+        box.clear_widgets()
+        p = self.project
+        if not p or not p.has_fit:
+            return
+        aspect = self.root.ids.cover_aspect_spinner.text
+        lay = self._current_cover_comp_layout(aspect)
+        groups = [("封面原元素", cv.COVER_ORIG_KEYS),
+                  ("原数据栏（逐项开关）", cv.COVER_STAT_KEYS),
+                  ("汇总指标（全程口径）", cv.COVER_HUD_KEYS)]
+        for title, keys in groups:
+            box.add_widget(Factory.Muted(text=title))
+            grid = GridLayout(cols=2, size_hint_y=None, spacing=dp(8))
+            grid.bind(minimum_height=grid.setter("height"))
+            for k in keys:
+                chip = Factory.GridChip(text=cv.COVER_COMP_LABELS[k])
+                chip.state = "down" if lay[k].get("visible", False) else "normal"
+                chip.bind(on_state=lambda inst, st, key=k: self._toggle_cover_comp(key, st == "down"))
+                grid.add_widget(chip)
+            box.add_widget(grid)
 
     def _toggle_cover_comp(self, key, active):
         if not self.project:

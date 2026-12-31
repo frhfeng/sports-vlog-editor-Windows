@@ -323,9 +323,12 @@ class HUDTouchCanvas(EventDispatcher):
         w.canvas.clear()
         ox, oy, k = self._view()
         cw, ch = self.canvas_w * k, self.canvas_h * k
+        bx, by = w.x, w.y
+        ox += bx
+        oy += by
         with w.canvas:
             Color(0.03, 0.05, 0.09, 1)
-            Rectangle(pos=(0, 0), size=(w.width, w.height))
+            Rectangle(pos=(bx, by), size=(w.width, w.height))
             Color(0.04, 0.07, 0.12, 1)
             Rectangle(pos=(ox, oy), size=(cw, ch))
             if self.bg_texture is not None:
