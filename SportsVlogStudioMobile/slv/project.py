@@ -464,8 +464,11 @@ class Project:
 
     # ------------------------------------------------------------------ layout
     def layout_for(self, orientation=None):
+        """Return the live, normalized layout dict (stored back into data so edits persist)."""
         ori = orientation or self.resolved_orientation()
-        return C.normalize_layout(self.data["layout"].get(ori), ori)
+        lay = C.normalize_layout(self.data["layout"].get(ori), ori)
+        self.data["layout"][ori] = lay
+        return lay
 
     def set_layout(self, layout, orientation=None):
         ori = orientation or self.resolved_orientation()

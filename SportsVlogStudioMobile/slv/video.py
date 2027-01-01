@@ -256,20 +256,45 @@ def _fps_str(fps):
     return str(int(round(fps))) if abs(fps - round(fps)) < 1e-3 else f"{fps:.3f}"
 
 
+def _is_android_runtime():
+    return bool(sys.platform == "android" or os.environ.get("ANDROID_ARGUMENT") or os.environ.get("ANDROID_PRIVATE"))
+
+
+def _x264_preset(W, H):
+    """Software x264 preset tuned for mobile SoCs (speed first, target bitrate kept)."""
+    if _is_android_runtime():
+        return "superfast" if max(int(W), int(H)) >= 2000 else "veryfast"
+    return "medium"
+
+
 def _encode_segment(out_path, W, H, fps, bitrate, frames_iter, total_frames,
                     video_input=None, duration=None, has_audio=False, gain_db=0.0,
-                    progress_cb=None, cancel=None, label="", desniff=False):
-    """Pipe RGBA frames into ffmpeg and write one H.264/AAC segment."""
+                    progress_cb=None, cancel=None, label="", desniff=False,
+                    overlay_rate=None, seg_progress=None):
+    """Encode one H.264/AAC segment.
+
+    overlay_rate=None: frames_iter yields one full RGBA frame per output frame (intro cards).
+    overlay_rate=1.0 : frames_iter yields RGBA overlays at that rate and ffmpeg's overlay
+                       filter repeats each overlay over the 30fps background stream. Python
+                       then only renders ~1 overlay/second instead of 30 full 4K frames/s.
+    """
     ff, _ = require_ffmpeg()
+    preset = _x264_preset(W, H)
+    ov_rate = float(overlay_rate) if overlay_rate else float(fps)
     cmd = [ff, "-y", "-loglevel", "error"]
+    if overlay_rate is not None:
+        cmd += ["-nostats", "-progress", "pipe:1"]
     if video_input:
         cmd += ["-i", video_input]
-        cmd += ["-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{H}", "-r", _fps_str(fps), "-i", "pipe:0"]
+        cmd += ["-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{H}", "-r", _fps_str(ov_rate), "-i", "pipe:0"]
         if not has_audio:
             cmd += ["-f", "lavfi", "-t", f"{duration:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
         fc = (f"[0:v]scale={W}:{H}:force_original_aspect_ratio=decrease,"
-              f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={_fps_str(fps)}[bg];"
-              f"[bg][1:v]overlay=0:0:format=yuv420[v];")
+              f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={_fps_str(fps)}[bg];")
+        if overlay_rate is not None:
+            fc += "[bg][1:v]overlay=0:0:format=auto:repeatlast=1[v];"
+        else:
+            fc += "[bg][1:v]overlay=0:0:format=auto[v];"
         if has_audio:
             if desniff:
                 fc += ("[0:a:0]asplit=3[a_low][a_hi][a_det];[a_low]lowpass=f=250[low];"
@@ -288,7 +313,8 @@ def _encode_segment(out_path, W, H, fps, bitrate, frames_iter, total_frames,
         fc = "[0:v]format=yuv420p[v]"
         maps = ["-map", "[v]", "-map", "1:a"]
     cmd += ["-filter_complex", fc, *maps,
-            "-c:v", "libx264", "-preset", "medium", "-b:v", str(bitrate), "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-preset", preset, "-b:v", str(bitrate), "-pix_fmt", "yuv420p",
+            "-threads", "0",
             "-r", _fps_str(fps), "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
             "-movflags", "+faststart"]
     if duration:
@@ -296,8 +322,38 @@ def _encode_segment(out_path, W, H, fps, bitrate, frames_iter, total_frames,
     cmd += [out_path]
 
     logf = tempfile.TemporaryFile()
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=logf,
-                            creationflags=_NO_WINDOW if os.name == "nt" else 0)
+    use_prog = overlay_rate is not None and seg_progress is not None
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE if use_prog else subprocess.DEVNULL,
+                            stderr=logf, creationflags=_NO_WINDOW if os.name == "nt" else 0)
+    reader = None
+    if use_prog:
+        def _reader():
+            last = -1
+            buf = b""
+            try:
+                while True:
+                    chunk = proc.stdout.read(1024)
+                    if not chunk:
+                        break
+                    buf += chunk
+                    while b"\n" in buf:
+                        line, buf = buf.split(b"\n", 1)
+                        line = line.strip()
+                        if line.startswith(b"out_time_us=") or line.startswith(b"out_time_ms="):
+                            try:
+                                us = int(line.split(b"=", 1)[1])
+                                done = int(round(us / 1000000.0 * fps))
+                                done = max(0, min(int(total_frames), done))
+                                if done != last:
+                                    last = done
+                                    seg_progress(done, total_frames, label)
+                            except Exception:
+                                pass
+            except Exception:
+                pass
+        reader = threading.Thread(target=_reader, daemon=True)
+        reader.start()
     done = 0
     try:
         for fr in frames_iter:
@@ -312,7 +368,7 @@ def _encode_segment(out_path, W, H, fps, bitrate, frames_iter, total_frames,
             except (BrokenPipeError, OSError):
                 break
             done += 1
-            if progress_cb:
+            if progress_cb and overlay_rate is None:
                 progress_cb(done, total_frames, label)
     except RenderCancelled:
         try:
@@ -329,12 +385,22 @@ def _encode_segment(out_path, W, H, fps, bitrate, frames_iter, total_frames,
         except Exception:
             pass
     rc = proc.wait()
+    if reader is not None:
+        try:
+            reader.join(timeout=2.0)
+        except Exception:
+            pass
     if rc != 0:
         logf.seek(0)
         msg = logf.read().decode("utf-8", errors="ignore").strip()[-600:]
         logf.close()
         raise RuntimeError(f"ffmpeg 编码失败（{label}）: {msg}")
     logf.close()
+    if use_prog:
+        try:
+            seg_progress(total_frames, total_frames, label)
+        except Exception:
+            pass
     return done
 
 
@@ -434,24 +500,26 @@ def render_video(fit_path, orientation, layout, weather_samples, tz_offset, clip
                 label = f"正片 {ci + 1}/{len(clips)} {c['name']}"
                 start_ts = float(c["start_ts"])
                 dur = float(c["duration"])
-                counter = {"n": 0}
 
-                def cb(done, total, lab, base=done_base, counter=counter):
-                    if progress_cb:
-                        progress_cb(base + counter["n"], total_frames, lab)
-
-                def gen(start_ts=start_ts, nf=nf, fps=fps, counter=counter):
-                    for fi in range(nf):
+                def gen(start_ts=start_ts, nf=nf, fps=fps, dur=dur):
+                    # HUD values update at 1 Hz (FIT sample rate): emit one overlay per second and
+                    # let ffmpeg's overlay filter repeat it over the 30 fps background stream.
+                    n_ov = max(1, int(math.ceil(nf / float(fps))))
+                    for si in range(n_ov):
                         if cancel is not None and cancel.is_set():
                             raise RenderCancelled()
-                        overlay, _st = scene.render_frame(start_ts, fi / fps)
-                        counter["n"] += 1
+                        tau = min(float(si), max(0.0, dur - 0.02))
+                        overlay, _st = scene.render_frame(start_ts, tau)
                         yield overlay
+
+                def seg_cb(done_n, total_n, lab, base=done_base):
+                    if progress_cb:
+                        progress_cb(base + done_n, total_frames, lab)
 
                 _encode_segment(seg_path, W, H, fps, bitrate, gen(), nf, video_input=c["path"],
                                 duration=dur, has_audio=bool(c.get("has_audio")), gain_db=gain_db,
-                                progress_cb=cb, cancel=cancel, label=label,
-                                desniff=bool(options.get("desniff", True)))
+                                progress_cb=None, seg_progress=seg_cb, cancel=cancel, label=label,
+                                desniff=bool(options.get("desniff", True)), overlay_rate=1.0)
             segs.append(seg_path)
             done_base += nf
 

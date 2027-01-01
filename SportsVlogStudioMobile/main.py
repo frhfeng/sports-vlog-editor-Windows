@@ -20,7 +20,7 @@ from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window
 from kivy.factory import Factory
-from kivy.graphics import Color, RoundedRectangle
+from kivy.graphics import Color, Ellipse, RoundedRectangle
 from kivy.lang import Builder
 from kivy.metrics import dp
 from kivy.properties import BooleanProperty, NumericProperty, StringProperty
@@ -87,6 +87,46 @@ class TapCard(ButtonBehavior, BoxLayout):
     def on_state(self, *a):
         try:
             self._bgc.rgba = (0.118, 0.165, 0.235, 1) if self.state == "down" else (0.082, 0.118, 0.173, 1)
+        except Exception:
+            pass
+
+
+class ToggleSwitch(ButtonBehavior, Widget):
+    """Minimal Material-style switch: pill track + knob, no ON/OFF text, crisp at any dp size."""
+
+    active = BooleanProperty(False)
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("size_hint", (None, None))
+        kwargs.setdefault("size", (dp(46), dp(26)))
+        super().__init__(**kwargs)
+        self.bind(pos=self._redraw, size=self._redraw, active=self._redraw, disabled=self._redraw)
+        self._redraw()
+
+    def on_release(self, *args):
+        if not self.disabled:
+            self.active = not self.active
+
+    def _redraw(self, *args):
+        try:
+            self.canvas.clear()
+            w, h = float(self.width), float(self.height)
+            if w <= 1 or h <= 1:
+                return
+            x, y = float(self.x), float(self.y)
+            rad = h / 2.0
+            with self.canvas:
+                if self.disabled:
+                    Color(0.24, 0.28, 0.34, 1) if not self.active else Color(0.22, 0.5, 0.44, 1)
+                elif self.active:
+                    Color(0.18, 0.88, 0.72, 1)
+                else:
+                    Color(0.27, 0.34, 0.44, 1)
+                RoundedRectangle(pos=(x, y), size=(w, h), radius=[rad, rad, rad, rad])
+                kr = max(2.0, rad - dp(3))
+                cx = (x + w - h / 2.0) if self.active else (x + h / 2.0)
+                Color(1, 1, 1, 1) if self.active else Color(0.86, 0.9, 0.94, 1)
+                Ellipse(pos=(cx - kr, y + h / 2.0 - kr), size=(kr * 2, kr * 2))
         except Exception:
             pass
 
@@ -257,6 +297,7 @@ class SportsVlogMobileApp(App):
 
         try:
             Factory.register("CanvasHost", cls=CanvasHost)
+            Factory.register("ToggleSwitch", cls=ToggleSwitch)
         except Exception:
             pass
         Builder.load_file(KV_FILE)
@@ -437,44 +478,74 @@ class SportsVlogMobileApp(App):
 
     # ------------------------------------------------------------------ gallery export
     def _export_to_gallery(self, path, is_video):
-        """Copy a finished file into the shared Movies/Pictures collection (Android)."""
+        """Publish a finished file into MediaStore (Movies / Pictures) so Gallery & Files see it."""
         if not self.is_android or not path or not os.path.isfile(path):
             return ""
+        uri = None
         try:
             from jnius import autoclass
             act = autoclass("org.kivy.android.PythonActivity").mActivity
             cr = act.getContentResolver()
-            MediaStore = autoclass("android.provider.MediaStore")
             ContentValues = autoclass("android.content.ContentValues")
             Environment = autoclass("android.os.Environment")
-            vals = ContentValues()
-            name = os.path.basename(path)
+            Version = autoclass("android.os.Build$VERSION")
+            sdk = int(Version.SDK_INT)
             if is_video:
-                col = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                Media = autoclass("android.provider.MediaStore$Video$Media")
+                col = Media.EXTERNAL_CONTENT_URI
                 mime = "video/mp4"
                 rel = str(Environment.DIRECTORY_MOVIES) + "/SportsVlogStudio"
             else:
-                col = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                Media = autoclass("android.provider.MediaStore$Images$Media")
+                col = Media.EXTERNAL_CONTENT_URI
                 mime = "image/jpeg"
                 rel = str(Environment.DIRECTORY_PICTURES) + "/SportsVlogStudio"
+            name = os.path.basename(path)
+            vals = ContentValues()
             vals.put("_display_name", name)
             vals.put("mime_type", mime)
-            vals.put("relative_path", rel)
-            uri = cr.insert(col, vals)
-            if uri is None:
-                return ""
-            pfd = cr.openFileDescriptor(uri, "w")
-            fd = pfd.getFd()
-            with open(path, "rb") as src, os.fdopen(os.dup(fd), "wb") as out:
-                shutil.copyfileobj(src, out, 1024 * 1024)
-                out.flush()
+            if sdk >= 29:
+                vals.put("relative_path", rel)
+                vals.put("is_pending", 1)
             try:
-                pfd.close()
+                vals.put("date_added", int(time.time()))
             except Exception:
                 pass
+            uri = cr.insert(col, vals)
+            if uri is None:
+                raise RuntimeError("MediaStore 拒绝写入（insert 返回空）")
+            pfd = cr.openFileDescriptor(uri, "w")
+            if pfd is None:
+                raise RuntimeError("无法打开相册输出流")
+            fd = pfd.getFd()
+            try:
+                with open(path, "rb") as src, os.fdopen(os.dup(fd), "wb") as out:
+                    shutil.copyfileobj(src, out, 1024 * 1024)
+                    out.flush()
+            finally:
+                try:
+                    pfd.close()
+                except Exception:
+                    pass
+            if sdk >= 29:
+                try:
+                    done = ContentValues()
+                    done.put("is_pending", 0)
+                    cr.update(uri, done, None, None)
+                except Exception:
+                    pass
             return f"相册 {rel}/{name}"
-        except Exception:
+        except Exception as exc:
             traceback.print_exc()
+            if uri is not None:
+                try:
+                    autoclass("org.kivy.android.PythonActivity").mActivity.getContentResolver().delete(uri, None, None)
+                except Exception:
+                    pass
+            try:
+                self.toast(f"保存到相册失败：{str(exc)[:90]}")
+            except Exception:
+                pass
             return ""
 
     # ------------------------------------------------------------------ config / toast / threads
@@ -1303,9 +1374,13 @@ class SportsVlogMobileApp(App):
         self.run_bg(job, done)
 
     def _android_password_dialog(self, title, on_ok, on_fail=None):
-        """Native AlertDialog with a password EditText -> Android shows its password keyboard."""
+        """Native AlertDialog with a TYPE_TEXT_VARIATION_PASSWORD EditText -> Android password keyboard.
+
+        Uses only basic Android classes and polls Dialog.isShowing() (no Java interface proxies),
+        so it is robust across ROMs.
+        """
         try:
-            from jnius import autoclass, PythonJavaClass, java_method, cast
+            from jnius import autoclass, cast
             act = autoclass("org.kivy.android.PythonActivity").mActivity
             Builder = autoclass("android.app.AlertDialog$Builder")
             EditText = autoclass("android.widget.EditText")
@@ -1314,43 +1389,50 @@ class SportsVlogMobileApp(App):
             et.setInputType(int(InputType.TYPE_CLASS_TEXT) | int(InputType.TYPE_TEXT_VARIATION_PASSWORD))
             et.setSingleLine(True)
             et.setHint("Garmin 密码")
-            holder = {"ok": False}
-
-            class OnClick(PythonJavaClass):
-                __javainterfaces__ = ["android/content/DialogInterface$OnClickListener"]
-                __javacontext__ = "app"
-
-                @java_method("(Landroid/content/DialogInterface;I)V")
-                def onClick(self, dialog, which):
-                    holder["ok"] = (int(which) == -1)
-
-            class OnDismiss(PythonJavaClass):
-                __javainterfaces__ = ["android/content/DialogInterface$OnDismissListener"]
-                __javacontext__ = "app"
-
-                @java_method("(Landroid/content/DialogInterface;)V")
-                def onDismiss(self, dialog):
-                    try:
-                        if holder.get("ok"):
-                            txt = str(et.getText().toString())
-                            Clock.schedule_once(lambda dt, v=txt: on_ok(v), 0)
-                    except Exception:
-                        traceback.print_exc()
-
-            click = OnClick()
-            dismiss = OnDismiss()
+            try:
+                EditorInfo = autoclass("android.view.inputmethod.EditorInfo")
+                et.setImeOptions(int(EditorInfo.IME_ACTION_DONE))
+            except Exception:
+                pass
             builder = Builder(act)
             builder.setTitle(str(title))
             builder.setView(et)
-            builder.setPositiveButton("确定", click)
+            null_listener = cast("android.content.DialogInterface$OnClickListener", None)
             try:
-                builder.setNegativeButton("取消", cast("android.content.DialogInterface$OnClickListener", None))
+                builder.setPositiveButton("确定", null_listener)
+            except Exception:
+                try:
+                    builder.setPositiveButton("确定", None)
+                except Exception:
+                    pass
+            try:
+                builder.setNegativeButton("取消", null_listener)
             except Exception:
                 pass
             dlg = builder.create()
-            dlg.setOnDismissListener(dismiss)
-            self._pwd_refs = (et, click, dismiss, holder)
+            self._pwd_dlg = dlg
+            self._pwd_et = et
             dlg.show()
+
+            def poll(dt):
+                try:
+                    if dlg.isShowing():
+                        return True
+                except Exception:
+                    pass
+                self._pwd_dlg = None
+                try:
+                    val = str(et.getText().toString() or "")
+                except Exception:
+                    val = ""
+                if val:
+                    try:
+                        on_ok(val)
+                    except Exception:
+                        traceback.print_exc()
+                return False
+
+            Clock.schedule_interval(poll, 0.15)
             return True
         except Exception as exc:
             traceback.print_exc()
@@ -1773,11 +1855,15 @@ class SportsVlogMobileApp(App):
         p = self.project
         if not p:
             return
-        lay = p.layout_for(p.resolved_orientation())
+        ori = p.resolved_orientation()
+        lay = p.layout_for(ori)
         lay[key]["visible"] = bool(active)
+        p.data["layout"][ori] = lay
         p.save()
-        self._refresh_layout_sprites([key])
+        if self.layout_scene is not None:
+            self.layout_scene.layout = lay
         self.layout_canvas.layout = lay
+        self._refresh_layout_sprites([key])
         self.layout_canvas.redraw()
 
     def _current_layout_clip(self):

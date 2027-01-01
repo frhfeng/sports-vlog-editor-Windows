@@ -252,6 +252,10 @@
 <MDSpinner@Spinner>:
     font_name: app.cjk_font
     font_size: '13sp'
+    text_size: (self.width - dp(24), None)
+    shorten: True
+    shorten_from: 'right'
+    valign: 'middle'
     option_cls: 'MDSpinnerOpt'
     dropdown_cls: 'MDDropDown'
     sync_height: False
@@ -1043,11 +1047,11 @@
                             text_size: self.width, self.height
                             halign: 'right'
                             valign: 'middle'
-                        Switch:
+                        ToggleSwitch:
                             id: intro_chk
                             active: True
                             size_hint: None, None
-                            size: dp(46), dp(24)
+                            size: dp(46), dp(26)
                             on_active: app.on_render_opts()
                     MSlider:
                         id: intro_slider
@@ -1080,11 +1084,11 @@
                             text_size: self.width, self.height
                             halign: 'right'
                             valign: 'middle'
-                        Switch:
+                        ToggleSwitch:
                             id: desniff_chk
                             active: True
                             size_hint: None, None
-                            size: dp(46), dp(24)
+                            size: dp(46), dp(26)
                             on_active: app.on_render_opts()
                     MSlider:
                         id: gain_slider
