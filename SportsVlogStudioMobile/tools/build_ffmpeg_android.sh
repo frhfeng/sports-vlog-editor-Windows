@@ -5,6 +5,11 @@
 set -euo pipefail
 
 OUT_DIR="${1:-$PWD/out_libs}"
+
+curl_retry() {
+  # curl_retry <url> <outfile>
+  curl -fsSL --retry 6 --retry-delay 2 --retry-all-errors --connect-timeout 20 --max-time 420 -o "$2" "$1"
+}
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 WORK="$(mktemp -d)"
@@ -33,9 +38,10 @@ SYSROOT="$TOOLCHAIN/sysroot"
 
 # ---------------------------------------------------------------- x264
 cd "$WORK"
-curl -fsSL -o x264.tar.gz https://github.com/mirror/x264/archive/refs/heads/master.tar.gz
+curl_retry https://github.com/mirror/x264/archive/refs/heads/master.tar.gz x264.tar.gz \
+  || curl_retry https://code.videolan.org/videolan/x264/-/archive/master/x264-master.tar.gz x264.tar.gz
 tar xzf x264.tar.gz
-cd x264-master
+if [ -d x264-master ]; then cd x264-master; else cd x264-*; fi
 export CC CXX AR RANLIB NM STRIP
 ./configure \
   --prefix="$WORK/prefix" \
@@ -49,9 +55,14 @@ echo "[ff] x264 done"
 
 # ---------------------------------------------------------------- ffmpeg
 cd "$WORK"
-curl -fsSL -o ffmpeg.tar.xz https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz
-tar xf ffmpeg.tar.xz
-cd ffmpeg-7.1
+if curl_retry https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz ffmpeg.tar.xz; then
+  tar xf ffmpeg.tar.xz
+  cd ffmpeg-7.1
+else
+  curl_retry https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n7.1.tar.gz ffmpeg.tar.gz
+  tar xzf ffmpeg.tar.gz
+  cd FFmpeg-n7.1
+fi
 export PKG_CONFIG_PATH="$WORK/prefix/lib/pkgconfig"
 export PKG_CONFIG_LIBDIR="$WORK/prefix/lib/pkgconfig"
 ./configure \
