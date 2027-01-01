@@ -478,45 +478,54 @@ class SportsVlogMobileApp(App):
 
     # ------------------------------------------------------------------ gallery export
     def _export_to_gallery(self, path, is_video):
-        """Publish a finished file into MediaStore (Movies / Pictures) so Gallery & Files see it."""
-        if not self.is_android or not path or not os.path.isfile(path):
-            return ""
+        """Publish a finished file into MediaStore Movies/Pictures.
+
+        Returns (display_path, error_text). Uses explicit Java types to avoid pyjnius overload issues.
+        """
+        if not self.is_android:
+            return "", ""
+        if not path or not os.path.isfile(path):
+            return "", "文件不存在"
         uri = None
         try:
-            from jnius import autoclass
+            from jnius import autoclass, cast
             act = autoclass("org.kivy.android.PythonActivity").mActivity
             cr = act.getContentResolver()
             ContentValues = autoclass("android.content.ContentValues")
             Environment = autoclass("android.os.Environment")
             Version = autoclass("android.os.Build$VERSION")
+            Integer = autoclass("java.lang.Integer")
             sdk = int(Version.SDK_INT)
+
+            def jint(v):
+                v = int(v)
+                try:
+                    return Integer.valueOf(v)
+                except Exception:
+                    return Integer(v)
+
             if is_video:
                 Media = autoclass("android.provider.MediaStore$Video$Media")
-                col = Media.EXTERNAL_CONTENT_URI
                 mime = "video/mp4"
                 rel = str(Environment.DIRECTORY_MOVIES) + "/SportsVlogStudio"
             else:
                 Media = autoclass("android.provider.MediaStore$Images$Media")
-                col = Media.EXTERNAL_CONTENT_URI
                 mime = "image/jpeg"
                 rel = str(Environment.DIRECTORY_PICTURES) + "/SportsVlogStudio"
+            col = Media.EXTERNAL_CONTENT_URI
             name = os.path.basename(path)
             vals = ContentValues()
             vals.put("_display_name", name)
             vals.put("mime_type", mime)
             if sdk >= 29:
                 vals.put("relative_path", rel)
-                vals.put("is_pending", 1)
-            try:
-                vals.put("date_added", int(time.time()))
-            except Exception:
-                pass
+                vals.put("is_pending", jint(1))
             uri = cr.insert(col, vals)
             if uri is None:
-                raise RuntimeError("MediaStore 拒绝写入（insert 返回空）")
+                raise RuntimeError("MediaStore.insert 返回空")
             pfd = cr.openFileDescriptor(uri, "w")
             if pfd is None:
-                raise RuntimeError("无法打开相册输出流")
+                raise RuntimeError("openFileDescriptor 返回空")
             fd = pfd.getFd()
             try:
                 with open(path, "rb") as src, os.fdopen(os.dup(fd), "wb") as out:
@@ -528,13 +537,10 @@ class SportsVlogMobileApp(App):
                 except Exception:
                     pass
             if sdk >= 29:
-                try:
-                    done = ContentValues()
-                    done.put("is_pending", 0)
-                    cr.update(uri, done, None, None)
-                except Exception:
-                    pass
-            return f"相册 {rel}/{name}"
+                done_vals = ContentValues()
+                done_vals.put("is_pending", jint(0))
+                cr.update(uri, done_vals, None, None)
+            return f"{rel}/{name}", ""
         except Exception as exc:
             traceback.print_exc()
             if uri is not None:
@@ -542,11 +548,7 @@ class SportsVlogMobileApp(App):
                     autoclass("org.kivy.android.PythonActivity").mActivity.getContentResolver().delete(uri, None, None)
                 except Exception:
                     pass
-            try:
-                self.toast(f"保存到相册失败：{str(exc)[:90]}")
-            except Exception:
-                pass
-            return ""
+            return "", str(exc)[:140]
 
     # ------------------------------------------------------------------ config / toast / threads
     def load_cfg(self):
@@ -1385,28 +1387,42 @@ class SportsVlogMobileApp(App):
             Builder = autoclass("android.app.AlertDialog$Builder")
             EditText = autoclass("android.widget.EditText")
             InputType = autoclass("android.text.InputType")
+            CharSequence = "java.lang.CharSequence"
             et = EditText(act)
             et.setInputType(int(InputType.TYPE_CLASS_TEXT) | int(InputType.TYPE_TEXT_VARIATION_PASSWORD))
-            et.setSingleLine(True)
-            et.setHint("Garmin 密码")
+            try:
+                et.setSingleLine()          # no-arg overload: avoids boolean overload ambiguity
+            except Exception:
+                pass
+            try:
+                et.setHint(cast(CharSequence, "Garmin 密码"))
+            except Exception:
+                pass
             try:
                 EditorInfo = autoclass("android.view.inputmethod.EditorInfo")
                 et.setImeOptions(int(EditorInfo.IME_ACTION_DONE))
             except Exception:
                 pass
             builder = Builder(act)
-            builder.setTitle(str(title))
-            builder.setView(et)
-            null_listener = cast("android.content.DialogInterface$OnClickListener", None)
             try:
-                builder.setPositiveButton("确定", null_listener)
+                builder.setTitle(cast(CharSequence, str(title)))
             except Exception:
-                try:
-                    builder.setPositiveButton("确定", None)
-                except Exception:
-                    pass
+                pass
+            builder.setView(et)
             try:
-                builder.setNegativeButton("取消", null_listener)
+                null_listener = cast("android.content.DialogInterface$OnClickListener", None)
+            except Exception:
+                null_listener = None
+            for label in ("确定",):
+                try:
+                    builder.setPositiveButton(cast(CharSequence, label), null_listener)
+                except Exception:
+                    try:
+                        builder.setPositiveButton(label, null_listener)
+                    except Exception:
+                        pass
+            try:
+                builder.setNegativeButton(cast(CharSequence, "取消"), null_listener)
             except Exception:
                 pass
             dlg = builder.create()
@@ -1472,7 +1488,7 @@ class SportsVlogMobileApp(App):
                     pwd.opacity = 1
                     pwd.height = dp(46)
                     pwd.focus = True
-                    status.text = f"系统密码键盘不可用，请直接输入：{msg[:60]}"
+                    status.text = f"系统密码键盘不可用，请直接输入：{msg[:150]}"
 
                 self._android_password_dialog("Garmin 密码", on_ok, on_fail)
 
@@ -1663,18 +1679,22 @@ class SportsVlogMobileApp(App):
                                    snap["weather_samples"], snap["tz_offset"], snap["clips"],
                                    snap["options"], out, progress_cb=progress, cancel=cancel,
                                    city=snap.get("city", ""), native_size=snap.get("native_size"))
-            saved = self._export_to_gallery(res, True) if res else ""
-            return res, saved
+            saved, gerr = self._export_to_gallery(res, True) if res else ("", "")
+            return res, saved, gerr
 
         def done(res, err):
             self.root.ids.render_btn.disabled = False
             self.root.ids.cancel_btn.disabled = True
             if not err and res:
-                path, saved = res
+                path, saved, gerr = res
                 self.root.ids.render_bar.value = 100
-                self.set_status("render_status", f"完成：{saved or path}")
-                msg = f"成片已保存：\n{saved or path}" if saved else f"成片已保存：\n{path}"
-                self.toast(msg, "渲染完成")
+                if saved:
+                    self.set_status("render_status", f"完成，已保存到相册：{saved}")
+                    self.toast(f"成片已保存到相册：\n{saved}", "渲染完成")
+                else:
+                    tail = f"（写入相册失败：{gerr}）" if gerr else ""
+                    self.set_status("render_status", f"完成，文件位于应用目录：{path}\n{tail}".strip())
+                    self.toast(f"已导出到应用目录：\n{path}\n{tail}", "渲染完成")
             else:
                 self.set_status("render_status", "渲染已结束")
         self.run_bg(job, done)
@@ -1845,7 +1865,7 @@ class SportsVlogMobileApp(App):
         for key in C.COMPONENT_KEYS:
             chip = Factory.Chip(text=C.COMPONENT_LABELS[key])
             chip.state = "down" if lay[key].get("visible", True) else "normal"
-            chip.bind(on_state=lambda inst, st, k=key: self._toggle_layout_comp(k, st == "down"))
+            chip.bind(state=lambda inst, st, k=key: self._toggle_layout_comp(k, st == "down"))
             box.add_widget(chip)
             self._layout_chips[key] = chip
         self.refresh_presets()
@@ -1901,14 +1921,27 @@ class SportsVlogMobileApp(App):
         st = sc.values_at(clip["start_ts"] + tau)
         self.layout_state = st
         sprites = {k: sc.render_comp(k, st) for k in C.COMPONENT_KEYS}
-        return sc.W, sc.H, bg, sprites, sc.layout
+        return (p.root, sc.orientation, sc.W, sc.H, bg, sprites)
 
     def refresh_layout_frame(self, *args):
         def job():
             return self._layout_frame_data()
+
         def done(res, err):
-            if res:
-                self.layout_canvas.set_scene(*res)
+            if not res:
+                return
+            p = self.project
+            if p is None:
+                return
+            root, ori, W, H, bg, sprites = res
+            # discard results produced for another project / orientation
+            if p.root != root or p.resolved_orientation() != ori:
+                return
+            lay = p.layout_for(ori)
+            if self.layout_scene is not None:
+                self.layout_scene.layout = lay
+            self.layout_canvas.set_scene(W, H, bg, sprites, lay)
+
         self.run_bg(job, done)
 
     def _refresh_layout_sprites(self, names):
@@ -2184,7 +2217,7 @@ class SportsVlogMobileApp(App):
             for k in keys:
                 chip = Factory.GridChip(text=cv.COVER_COMP_LABELS[k])
                 chip.state = "down" if lay[k].get("visible", False) else "normal"
-                chip.bind(on_state=lambda inst, st, key=k: self._toggle_cover_comp(key, st == "down"))
+                chip.bind(state=lambda inst, st, key=k: self._toggle_cover_comp(key, st == "down"))
                 grid.add_widget(chip)
             box.add_widget(grid)
 
@@ -2254,7 +2287,25 @@ class SportsVlogMobileApp(App):
         return W0, H0, base, sprites, lay
 
     def refresh_cover_frame(self, *args):
-        self.run_bg(lambda: self._cover_frame_data(), lambda res, err: res and self.cover_canvas.set_scene(*res))
+        p = self.project
+        if p is None:
+            return
+        guard = (p.root, self.root.ids.cover_aspect_spinner.text)
+
+        def job():
+            data = self._cover_frame_data()
+            return (guard, data) if data else None
+
+        def done(res, err):
+            if not res:
+                return
+            g0, data = res
+            p2 = self.project
+            if p2 is None or (p2.root, self.root.ids.cover_aspect_spinner.text) != g0:
+                return
+            self.cover_canvas.set_scene(*data)
+
+        self.run_bg(job, done)
 
     def _refresh_cover_sprites(self, names):
         p = self.project
@@ -2296,13 +2347,18 @@ class SportsVlogMobileApp(App):
             out = os.path.join(p.root, fname)
             cv.compose_cover(frame, aspect, cfg["zoom"], cfg["offx"], cfg["offy"],
                              render_scale=1.0, overlays=overlays, out_path=out)
-            saved = self._export_to_gallery(out, False)
-            return out, saved
+            saved, gerr = self._export_to_gallery(out, False)
+            return out, saved, gerr
         def done(res, err):
             if res:
-                path, saved = res
-                self.set_status("cover_status", f"已保存：{saved or path}")
-                self.toast(f"封面已保存：\n{saved or path}", "完成")
+                path, saved, gerr = res
+                if saved:
+                    self.set_status("cover_status", f"已保存到相册：{saved}")
+                    self.toast(f"封面已保存到相册：\n{saved}", "完成")
+                else:
+                    tail = f"（写入相册失败：{gerr}）" if gerr else ""
+                    self.set_status("cover_status", f"已保存：{path} {tail}".strip())
+                    self.toast(f"封面已保存：\n{path}\n{tail}", "完成")
         self.run_bg(job, done)
 
 

@@ -464,9 +464,24 @@ class Project:
 
     # ------------------------------------------------------------------ layout
     def layout_for(self, orientation=None):
-        """Return the live, normalized layout dict (stored back into data so edits persist)."""
+        """Return the live layout dict, normalized IN PLACE so object identity is stable."""
         ori = orientation or self.resolved_orientation()
-        lay = C.normalize_layout(self.data["layout"].get(ori), ori)
+        lay = self.data["layout"].get(ori)
+        if isinstance(lay, dict):
+            dft = C.default_layout(ori)
+            for k in C.COMPONENT_KEYS:
+                d = dft[k]
+                cur = lay.get(k)
+                if not isinstance(cur, dict):
+                    lay[k] = {"x": float(d["x"]), "y": float(d["y"]),
+                              "scale": float(d["scale"]), "visible": bool(d["visible"])}
+                else:
+                    cur["x"] = float(cur.get("x", d["x"]))
+                    cur["y"] = float(cur.get("y", d["y"]))
+                    cur["scale"] = float(cur.get("scale", d["scale"]))
+                    cur["visible"] = bool(cur.get("visible", d["visible"]))
+            return lay
+        lay = C.normalize_layout(lay, ori)
         self.data["layout"][ori] = lay
         return lay
 
