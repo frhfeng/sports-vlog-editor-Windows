@@ -162,14 +162,48 @@ def weather_icon(kind, size):
 # Open-Meteo fetch + cache
 # ----------------------------------------------------------------------------
 
+def _urlopen_json(url, timeout=20):
+    """GET JSON over HTTPS with a bundled CA store (Android has no system CA path for urllib)."""
+    headers = {"User-Agent": "SportsVlogStudio/1.0"}
+    try:
+        import requests  # bundled in the APK; uses certifi for TLS roots
+    except ImportError:
+        requests = None
+    if requests is not None:
+        try:
+            r = requests.get(url, headers=headers, timeout=timeout)
+        except Exception as exc:
+            raise RuntimeError(f"网络请求失败：{str(exc)[:120]}")
+        if r.status_code != 200:
+            raise RuntimeError(f"HTTP {r.status_code}：{(r.text or '')[:160]}")
+        try:
+            return r.json()
+        except Exception:
+            raise RuntimeError("返回内容不是有效 JSON")
+    import ssl
+    try:
+        import certifi
+        ctx = ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        ctx = ssl.create_default_context()
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
+            return json.loads(r.read().decode("utf-8", "ignore"))
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read().decode("utf-8", "ignore")[:160]
+        except Exception:
+            body = ""
+        raise RuntimeError(f"HTTP {e.code}：{body}")
+
+
 def _http_json(url, params, timeout=25, api_key=""):
     params = dict(params)
     if api_key:
         params["apikey"] = api_key
     full = url + "?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(full, headers={"User-Agent": "SportsVlogStudio/1.0"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8"))
+    return _urlopen_json(full, timeout=timeout)
 
 
 def _parse_time_utc(s):
@@ -243,9 +277,7 @@ def reverse_geocode(lat, lon, cache_dir, timeout=8):
     try:
         u = ("https://api.bigdatacloud.net/data/reverse-geocode-client?"
              + urllib.parse.urlencode({"latitude": f"{lat:.5f}", "longitude": f"{lon:.5f}", "localityLanguage": "zh"}))
-        req = urllib.request.Request(u, headers={"User-Agent": "SportsVlogStudio/1.0"})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            d = json.loads(r.read().decode("utf-8", "ignore"))
+        d = _urlopen_json(u, timeout=timeout)
         city = (d.get("city") or d.get("locality") or d.get("principalSubdivision") or "").strip()
     except Exception:
         city = ""
@@ -253,9 +285,7 @@ def reverse_geocode(lat, lon, cache_dir, timeout=8):
         try:
             u = ("https://photon.komoot.io/reverse?"
                  + urllib.parse.urlencode({"lon": f"{lon:.5f}", "lat": f"{lat:.5f}"}))
-            req = urllib.request.Request(u, headers={"User-Agent": "SportsVlogStudio/1.0"})
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                d = json.loads(r.read().decode("utf-8", "ignore"))
+            d = _urlopen_json(u, timeout=timeout)
             feats = d.get("features") or []
             if feats:
                 pr = feats[0].get("properties") or {}
@@ -286,11 +316,17 @@ def nearest_sample(samples, ts, max_gap=22 * 60):
     return best
 
 
-def fetch_weather(lat, lon, start_ts, end_ts, cache_dir, api_key="", force=False, max_age=600, timeout=20):
-    """Fetch 15-minute weather samples for [start_ts, end_ts] (UTC epoch) at (lat, lon).
+def _slice_samples(samples, start_ts, end_ts, pad=3600):
+    lo, hi = int(start_ts) - pad, int(end_ts) + pad
+    return [x for x in samples if lo <= x["ts"] <= hi]
 
-    Returns dict: {samples, granularity, source, fetched_at, lat, lon, cached}
-    Cache is reused for `max_age` seconds (600 s = 10 min) unless force=True.
+
+def fetch_weather(lat, lon, start_ts, end_ts, cache_dir, api_key="", force=False, max_age=600, timeout=20):
+    """Fetch weather samples for [start_ts, end_ts] (UTC epoch) at (lat, lon).
+
+    Tries forecast start_date/end_date (15-min then hourly), then forecast
+    ``past_days`` window (works for recent activities), then the ERA5 archive.
+    Returns dict: {samples, granularity, source, fetched_at, lat, lon, cached}.
     """
     os.makedirs(cache_dir, exist_ok=True)
     path = _cache_path(cache_dir, lat, lon, start_ts, end_ts)
@@ -309,46 +345,59 @@ def fetch_weather(lat, lon, start_ts, end_ts, cache_dir, api_key="", force=False
 
     d0 = datetime.datetime.fromtimestamp(int(start_ts), tz=datetime.timezone.utc).strftime("%Y-%m-%d")
     d1 = datetime.datetime.fromtimestamp(int(end_ts), tz=datetime.timezone.utc).strftime("%Y-%m-%d")
-    base = {"latitude": f"{lat:.4f}", "longitude": f"{lon:.4f}", "start_date": d0, "end_date": d1, "timezone": "GMT"}
+    base = {"latitude": f"{lat:.4f}", "longitude": f"{lon:.4f}", "timezone": "GMT"}
+    date_range = dict(base, start_date=d0, end_date=d1)
+    mins = ",".join(MIN_15)
 
     samples, granularity, source = [], None, None
-    # 1) forecast endpoint with 15-minute data (covers past ~92 days)
-    try:
-        params = dict(base)
-        params["minutely_15"] = ",".join(MIN_15)
-        js = _http_json(FORECAST_URL, params, timeout=timeout, api_key=api_key)
-        samples = _samples_from_block(js.get("minutely_15") or {}, MIN_15)
+    errors = []
+
+    def try_fetch(url, params, key, gran, label):
+        nonlocal samples, granularity, source
         if samples:
-            granularity, source = "15min", "open-meteo forecast (minutely_15)"
-    except Exception:
-        samples = []
-    # 2) forecast hourly
-    if not samples:
+            return
         try:
-            params = dict(base)
-            params["hourly"] = ",".join(MIN_15)
-            js = _http_json(FORECAST_URL, params, timeout=timeout, api_key=api_key)
-            samples = _samples_from_block(js.get("hourly") or {}, MIN_15)
-            if samples:
-                granularity, source = "1h", "open-meteo forecast (hourly)"
-        except Exception:
-            samples = []
-    # 3) historical archive (hourly) for older activities
-    if not samples:
-        for url in (ARCHIVE_URL2,):
+            js = _http_json(url, params, timeout=timeout, api_key=api_key)
+            got = _samples_from_block(js.get(key) or {}, MIN_15)
+            if got:
+                samples, granularity, source = got, gran, label
+        except Exception as exc:
+            errors.append(f"{label}：{str(exc)[:100]}")
+
+    # 1) forecast endpoint with 15-minute data using explicit dates
+    try_fetch(FORECAST_URL, dict(date_range, minutely_15=mins), "minutely_15", "15min",
+              "open-meteo forecast (minutely_15)")
+    # 2) forecast hourly with explicit dates
+    try_fetch(FORECAST_URL, dict(date_range, hourly=mins), "hourly", "1h",
+              "open-meteo forecast (hourly)")
+    # 3) forecast with a past_days window (forecast API rejects/empties old start_date)
+    if not samples and start_ts < now:
+        try:
+            days_ago = int((now - start_ts) // 86400) + 1
+            past = max(1, min(92, days_ago))
+            fd = int((now - end_ts) // 86400) + 2 if end_ts > now else 2
+            fd = max(1, min(16, fd))
+            p = dict(base, past_days=str(past), forecast_days=str(fd), minutely_15=mins, hourly=mins)
             try:
-                params = dict(base)
-                params["hourly"] = ",".join(MIN_15)
-                js = _http_json(url, params, timeout=timeout, api_key=api_key)
-                samples = _samples_from_block(js.get("hourly") or {}, MIN_15)
-                if samples:
-                    granularity, source = "1h", "open-meteo archive (hourly)"
-                    break
-            except Exception:
-                continue
+                js = _http_json(FORECAST_URL, p, timeout=timeout, api_key=api_key)
+                m15 = _slice_samples(_samples_from_block(js.get("minutely_15") or {}, MIN_15), start_ts, end_ts)
+                hr = _slice_samples(_samples_from_block(js.get("hourly") or {}, MIN_15), start_ts, end_ts)
+                if m15:
+                    samples, granularity, source = m15, "15min", "open-meteo forecast (minutely_15, past_days)"
+                elif hr:
+                    samples, granularity, source = hr, "1h", "open-meteo forecast (hourly, past_days)"
+            except Exception as exc:
+                errors.append(f"forecast past_days：{str(exc)[:100]}")
+        except Exception as exc:
+            errors.append(f"forecast past_days：{str(exc)[:100]}")
+    # 4) historical archive (hourly) for older activities
+    if not samples:
+        try_fetch(ARCHIVE_URL2, dict(date_range, hourly=mins), "hourly", "1h",
+                  "open-meteo archive (hourly)")
 
     if not samples:
-        raise RuntimeError("天气数据获取失败：Open-Meteo 无法返回该时间段的数据（请检查网络/时间范围）。")
+        detail = ("；最后一次错误：" + errors[-1]) if errors else ""
+        raise RuntimeError("天气数据获取失败：Open-Meteo 未返回该时间段的数据" + detail)
 
     city = reverse_geocode(lat, lon, cache_dir)
     data = {

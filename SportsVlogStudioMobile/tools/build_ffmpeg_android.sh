@@ -63,6 +63,8 @@ export PKG_CONFIG_LIBDIR="$WORK/prefix/lib/pkgconfig"
   --pkg-config=pkg-config \
   --sysroot="$SYSROOT" \
   --enable-gpl --enable-libx264 --enable-small \
+  --disable-autodetect --disable-mediacodec --disable-jni \
+  --disable-indevs --disable-outdevs --disable-network \
   --disable-doc --disable-debug --disable-symver --disable-ffplay \
   --enable-static --disable-shared \
   --extra-cflags="-O2 -fPIC" \
@@ -72,5 +74,9 @@ make -j"$(nproc)" ffmpeg ffprobe
 "$STRIP" --strip-all ffmpeg ffprobe
 cp -f ffmpeg "$OUT_DIR/libffmpeg.so"
 cp -f ffprobe "$OUT_DIR/libffprobe.so"
+if [ -x "$TOOLCHAIN/bin/llvm-readelf" ]; then
+  echo "[ff] ffmpeg NEEDED:"; "$TOOLCHAIN/bin/llvm-readelf" -d ffmpeg | grep NEEDED || true
+  echo "[ff] ffprobe NEEDED:"; "$TOOLCHAIN/bin/llvm-readelf" -d ffprobe | grep NEEDED || true
+fi
 ls -la "$OUT_DIR"
 echo "[ff] done"

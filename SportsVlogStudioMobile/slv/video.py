@@ -107,9 +107,20 @@ def require_ffmpeg():
     return ff, fp
 
 
+def _child_env():
+    env = os.environ.copy()
+    if (sys.platform == "android" or env.get("ANDROID_ARGUMENT") or env.get("ANDROID_PRIVATE")):
+        # Never let the app's bundled libraries shadow the system libraries used by
+        # the bundled ffmpeg / ffprobe executables.
+        env.pop("LD_LIBRARY_PATH", None)
+        env.pop("LD_PRELOAD", None)
+    return env
+
+
 def run_cmd(cmd, timeout=None, cwd=None):
     proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          timeout=timeout, cwd=cwd, creationflags=_NO_WINDOW if os.name == "nt" else 0)
+                          timeout=timeout, cwd=cwd, env=_child_env(),
+                          creationflags=_NO_WINDOW if os.name == "nt" else 0)
     return proc.returncode, proc.stdout, proc.stderr.decode("utf-8", errors="ignore")
 
 

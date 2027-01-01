@@ -1204,40 +1204,77 @@ class SportsVlogMobileApp(App):
         self.run_bg(job, done)
 
     # ------------------------------------------------------------------ Garmin
+    def _garmin_ask_mfa(self):
+        self.mfa_event = threading.Event()
+        self.mfa_answer = ""
+        Clock.schedule_once(lambda dt: self._mfa_dialog(), 0)
+        self.mfa_event.wait(180)
+        return self.mfa_answer
+
     def garmin_dialog(self):
+        """Opening Garmin import auto-resumes a saved session; only asks for credentials once."""
         if not self.project:
             self.toast("请先新建或打开项目")
             return
         cfg = self.load_cfg()
+        is_cn = bool(cfg.get("garmin_cn", True))
+        email = cfg.get("garmin_email", "") or ""
+        if not gm.has_saved_login(is_cn):
+            self._garmin_login_sheet(email, is_cn, "")
+            return
+        box = BoxLayout(orientation="vertical", spacing=dp(8))
+        box.add_widget(Factory.Muted(text="已保存 Garmin 登录，正在自动登录并读取最近活动…"))
+        sheet = self.bottom_sheet("Garmin 导入", box, height=dp(140))
+
+        def job():
+            c = gm.resume(email, is_cn=is_cn)
+            acts = gm.list_activities(c, 20)
+            return c, acts
+
+        def done(res, err):
+            try:
+                sheet.dismiss()
+            except Exception:
+                pass
+            if err:
+                Clock.schedule_once(
+                    lambda dt, msg=str(err): self._garmin_login_sheet(email, is_cn, msg), 0.2)
+                return
+            c, acts = res
+            Clock.schedule_once(lambda dt: self._garmin_activities(c, acts), 0.2)
+
+        self.run_bg(job, done)
+
+    def _garmin_login_sheet(self, email_default="", cn_default=True, message=""):
         box = BoxLayout(orientation="vertical", spacing=dp(10))
-        region = Factory.MDSpinner(text="中国区（garmin.cn）" if cfg.get("garmin_cn", True) else "国际区（garmin.com）",
+        region = Factory.MDSpinner(text="中国区（garmin.cn）" if cn_default else "国际区（garmin.com）",
                                    values=["中国区（garmin.cn）", "国际区（garmin.com）"])
-        email = Factory.MDInput(text=cfg.get("garmin_email", ""), hint_text="Garmin 邮箱")
-        pwd = Factory.MDInput(text="", hint_text="密码（可留空复用已保存会话）", password=True)
-        status = Factory.MDLabel(text="登录后读取最近 20 条活动；凭据只用于本次登录，不会上传到别处。")
+        email = Factory.MDInput(text=email_default, hint_text="Garmin 邮箱")
+        pwd = Factory.MDInput(text="", hint_text="密码（仅首次需要，保存后下次自动登录）", password=True)
+        status = Factory.MDLabel(text=message or "首次登录需输入账号密码；登录成功后会自动保存会话，下次打开直接进入活动列表。")
         b_login = Factory.MDPrimary(text="登录并读取活动")
         for w in (region, email, pwd, status, b_login):
             box.add_widget(w)
-        sheet = self.bottom_sheet("Garmin 账号", box, height=dp(430))
-
-        def ask_mfa():
-            self.mfa_event = threading.Event()
-            self.mfa_answer = ""
-            Clock.schedule_once(lambda dt: self._mfa_dialog(), 0)
-            self.mfa_event.wait(180)
-            return self.mfa_answer
+        sheet = self.bottom_sheet("Garmin 账号", box, height=dp(470))
 
         def login_job():
             is_cn = region.text.startswith("中国区")
-            c = gm.connect(email.text.strip(), pwd.text, is_cn=is_cn, prompt_mfa=ask_mfa)
+            c = gm.connect(email.text.strip(), pwd.text, is_cn=is_cn, prompt_mfa=self._garmin_ask_mfa)
             acts = gm.list_activities(c, 20)
-            return c, acts
+            return c, acts, is_cn
 
         def done(res, err):
             if err:
                 status.text = f"登录失败：{err}"
                 return
-            c, acts = res
+            c, acts, is_cn = res
+            try:
+                cfg2 = self.load_cfg()
+                cfg2["garmin_email"] = email.text.strip()
+                cfg2["garmin_cn"] = bool(is_cn)
+                self.save_cfg(cfg2)
+            except Exception:
+                pass
             sheet.dismiss()
             Clock.schedule_once(lambda dt: self._garmin_activities(c, acts), 0.2)
 
@@ -1276,8 +1313,25 @@ class SportsVlogMobileApp(App):
                         height=min(dp(400), max(dp(120), len(acts) * dp(54) + dp(8))))
         sc.add_widget(inner)
         box.add_widget(sc)
+        foot = BoxLayout(size_hint_y=None, height=dp(40), spacing=dp(8))
+        b_switch = Factory.GhostBtn(text="切换 Garmin 账号", size_hint_x=None, width=dp(150))
+        foot.add_widget(b_switch)
+        box.add_widget(foot)
         sheet = self.bottom_sheet("选择活动", box, height=min(Window.height * 0.8, dp(560)))
         holder["sheet"] = sheet
+
+        def do_switch(*a):
+            try:
+                cfg = self.load_cfg()
+                gm.clear_saved_login(bool(cfg.get("garmin_cn", True)))
+                self.toast("已清除保存的 Garmin 登录")
+                sheet.dismiss()
+                Clock.schedule_once(lambda dt: self._garmin_login_sheet(
+                    cfg.get("garmin_email", ""), bool(cfg.get("garmin_cn", True)), "请重新登录 Garmin 账号"), 0.2)
+            except Exception as exc:
+                self.toast(f"操作失败：{exc}")
+
+        b_switch.bind(on_press=do_switch)
 
     def _download_garmin(self, client, aid, pop):
         def job():

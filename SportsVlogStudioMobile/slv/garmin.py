@@ -17,7 +17,31 @@ class GarminError(Exception):
 
 
 def token_path(is_cn):
-    return os.path.join(app_data_dir(), "garmin_tokens_cn.json" if is_cn else "garmin_tokens_global.json")
+    d = app_data_dir()
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception:
+        pass
+    return os.path.join(d, "garmin_tokens_cn.json" if is_cn else "garmin_tokens_global.json")
+
+
+def has_saved_login(is_cn=False):
+    try:
+        p = token_path(is_cn)
+        return os.path.isfile(p) and os.path.getsize(p) > 16
+    except Exception:
+        return False
+
+
+def clear_saved_login(is_cn=None):
+    targets = [is_cn] if is_cn is not None else [True, False]
+    for cn in targets:
+        try:
+            p = token_path(cn)
+            if os.path.exists(p):
+                os.remove(p)
+        except Exception:
+            pass
 
 
 def _import():
@@ -42,6 +66,29 @@ def connect(email, password, is_cn=False, prompt_mfa=None):
     if status == "needs_mfa" and state is not None:
         # prompt_mfa callback was not supplied: surface a clear message
         raise GarminError("该账号需要两步验证码，请重新登录并填写验证码。")
+    # Make sure the session tokens really hit disk so the next launch can resume.
+    try:
+        tp = token_path(is_cn)
+        if not has_saved_login(is_cn):
+            client.client.dump(tp)
+    except Exception:
+        pass
+    return client
+
+
+def resume(email="", is_cn=False, prompt_mfa=None):
+    """Reuse the cached login session (no password). Raises GarminError if it cannot."""
+    Garmin = _import()
+    tp = token_path(is_cn)
+    if not has_saved_login(is_cn):
+        raise GarminError("还没有保存的登录信息")
+    client = Garmin((email or "").strip(), "", is_cn=bool(is_cn), prompt_mfa=prompt_mfa)
+    try:
+        status, state = client.login(tokenstore=tp)
+    except Exception as exc:
+        raise GarminError(f"已保存的登录已失效，请重新登录：{str(exc)[:160]}")
+    if status == "needs_mfa" and state is not None:
+        raise GarminError("该账号需要两步验证，请重新登录。")
     return client
 
 
