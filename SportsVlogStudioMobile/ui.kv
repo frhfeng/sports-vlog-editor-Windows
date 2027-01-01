@@ -595,6 +595,7 @@
                 id: layout_comp_box
                 orientation: 'horizontal'
                 size_hint_x: None
+                width: self.minimum_width
                 height: '42dp'
                 spacing: dp(8)
         BoxLayout:
@@ -607,7 +608,7 @@
                     pos: self.pos
                     size: self.size
                     radius: [dp(16), dp(16), dp(16), dp(16)]
-            Widget:
+            CanvasHost:
                 id: layout_canvas_host
         BoxLayout:
             size_hint_y: None
@@ -730,9 +731,9 @@
     BoxLayout:
         orientation: 'vertical'
         padding: dp(10), dp(4), dp(10), dp(8)
-        spacing: dp(8)
+        spacing: dp(6)
         BoxLayout:
-            size_hint_y: 0.44
+            size_hint_y: 1
             padding: dp(4)
             canvas.before:
                 Color:
@@ -741,7 +742,7 @@
                     pos: self.pos
                     size: self.size
                     radius: [dp(16), dp(16), dp(16), dp(16)]
-            Widget:
+            CanvasHost:
                 id: cover_canvas_host
         BoxLayout:
             size_hint_y: None
@@ -749,26 +750,26 @@
             spacing: dp(6)
             MDSpinner:
                 id: cover_clip_spinner
-                size_hint_x: 0.5
+                size_hint_x: 0.56
                 height: '40dp'
                 font_size: '12.5sp'
                 on_text: app.on_cover_clip()
             MDSpinner:
                 id: cover_aspect_spinner
-                size_hint_x: 0.5
+                size_hint_x: 0.44
                 height: '40dp'
                 font_size: '12.5sp'
                 values: ['9:16', '3:4', '4:5', '1:1', '2:3', '4:3', '3:2', '16:9', '21:9']
                 on_text: app.on_cover_frame()
         BoxLayout:
             size_hint_y: None
-            height: '38dp'
+            height: '36dp'
             spacing: dp(4)
             MDButton:
                 text: '<'
                 size_hint_x: None
-                width: '44dp'
-                height: '36dp'
+                width: '40dp'
+                height: '34dp'
                 on_press: app.step_cover_frame(-1)
             MSlider:
                 id: cover_time_slider
@@ -780,8 +781,8 @@
             MDButton:
                 text: '>'
                 size_hint_x: None
-                width: '44dp'
-                height: '36dp'
+                width: '40dp'
+                height: '34dp'
                 on_press: app.step_cover_frame(1)
         ScrollView:
             do_scroll_x: True
@@ -794,6 +795,19 @@
                 width: self.minimum_width
                 height: '40dp'
                 spacing: dp(8)
+                MDButton:
+                    text: '封面组件'
+                    size_hint_x: None
+                    width: '88dp'
+                    height: '38dp'
+                    on_press: app.open_cover_comp_sheet()
+                MDButton:
+                    id: cover_panel_btn
+                    text: '标题与构图'
+                    size_hint_x: None
+                    width: '96dp'
+                    height: '38dp'
+                    on_press: app.toggle_cover_panel()
                 Chip:
                     id: cover_multi_btn
                     text: '多选'
@@ -806,44 +820,101 @@
                 MDButton:
                     text: '－'
                     size_hint_x: None
-                    width: '44dp'
+                    width: '42dp'
                     height: '38dp'
                     on_press: app.scale_selected('cover', 0.95)
                 MDButton:
                     text: '＋'
                     size_hint_x: None
-                    width: '44dp'
+                    width: '42dp'
                     height: '38dp'
                     on_press: app.scale_selected('cover', 1.05)
                 MDButton:
                     text: '重置'
                     size_hint_x: None
-                    width: '60dp'
+                    width: '58dp'
                     height: '38dp'
                     on_press: app.reset_selected('cover')
-                MDButton:
-                    text: '封面组件'
+        BoxLayout:
+            id: cover_panel
+            orientation: 'vertical'
+            size_hint_y: None
+            height: dp(106) if app.cover_panel_open else 0
+            opacity: 1 if app.cover_panel_open else 0
+            disabled: not app.cover_panel_open
+            spacing: dp(2)
+            MDInput:
+                id: cover_title_input
+                hint_text: '封面标题'
+                height: '42dp'
+                on_text: app.on_cover_frame()
+            BoxLayout:
+                size_hint_y: None
+                height: '28dp'
+                spacing: dp(4)
+                Muted:
+                    text: '缩放'
                     size_hint_x: None
-                    width: '92dp'
-                    height: '38dp'
-                    on_press: app.open_cover_comp_sheet()
+                    width: '36dp'
+                    size_hint_y: 1
+                    height: dp(26)
+                    text_size: self.width, self.height
+                MSlider:
+                    id: cover_zoom_slider
+                    min: 100
+                    max: 300
+                    value: 100
+                    height: '28dp'
+                    on_value: app.on_cover_frame()
+                Muted:
+                    text: '水平'
+                    size_hint_x: None
+                    width: '36dp'
+                    size_hint_y: 1
+                    height: dp(26)
+                    text_size: self.width, self.height
+                MSlider:
+                    id: cover_offx_slider
+                    min: -100
+                    max: 100
+                    value: 0
+                    height: '28dp'
+                    on_value: app.on_cover_frame()
+            BoxLayout:
+                size_hint_y: None
+                height: '28dp'
+                spacing: dp(4)
+                Muted:
+                    text: '垂直'
+                    size_hint_x: None
+                    width: '36dp'
+                    size_hint_y: 1
+                    height: dp(26)
+                    text_size: self.width, self.height
+                MSlider:
+                    id: cover_offy_slider
+                    min: -100
+                    max: 100
+                    value: 0
+                    height: '28dp'
+                    on_value: app.on_cover_frame()
         BoxLayout:
             size_hint_y: None
-            height: '32dp'
+            height: '30dp'
             spacing: dp(4)
             Muted:
                 text: '所选缩放'
                 size_hint_x: None
                 width: '60dp'
                 size_hint_y: 1
-                height: dp(30)
+                height: dp(28)
                 text_size: self.width, self.height
             MSlider:
                 id: cover_scale_slider
                 min: 35
                 max: 250
                 value: 100
-                height: '32dp'
+                height: '30dp'
                 on_value: app.on_scale_slider('cover', self.value)
             Label:
                 id: cover_scale_lbl
@@ -856,77 +927,14 @@
                 text_size: self.width, self.height
                 halign: 'center'
                 valign: 'middle'
-        ScrollView:
-            size_hint_y: 1
-            do_mouse_wheel: True
-            BoxLayout:
-                orientation: 'vertical'
-                size_hint_y: None
-                height: self.minimum_height
-                spacing: dp(2)
-                MDInput:
-                    id: cover_title_input
-                    hint_text: '封面标题'
-                    height: '42dp'
-                    on_text: app.on_cover_frame()
-                BoxLayout:
-                    size_hint_y: None
-                    height: '30dp'
-                    spacing: dp(4)
-                    Muted:
-                        text: '缩放'
-                        size_hint_x: None
-                        width: '36dp'
-                        size_hint_y: 1
-                        height: dp(28)
-                        text_size: self.width, self.height
-                    MSlider:
-                        id: cover_zoom_slider
-                        min: 100
-                        max: 300
-                        value: 100
-                        height: '30dp'
-                        on_value: app.on_cover_frame()
-                    Muted:
-                        text: '水平'
-                        size_hint_x: None
-                        width: '36dp'
-                        size_hint_y: 1
-                        height: dp(28)
-                        text_size: self.width, self.height
-                    MSlider:
-                        id: cover_offx_slider
-                        min: -100
-                        max: 100
-                        value: 0
-                        height: '30dp'
-                        on_value: app.on_cover_frame()
-                BoxLayout:
-                    size_hint_y: None
-                    height: '30dp'
-                    spacing: dp(4)
-                    Muted:
-                        text: '垂直'
-                        size_hint_x: None
-                        width: '36dp'
-                        size_hint_y: 1
-                        height: dp(28)
-                        text_size: self.width, self.height
-                    MSlider:
-                        id: cover_offy_slider
-                        min: -100
-                        max: 100
-                        value: 0
-                        height: '30dp'
-                        on_value: app.on_cover_frame()
         Label:
             id: cover_status
-            text: '调整组件后点击保存；封面将存入相册 Pictures/SportsVlogStudio'
+            text: '点画布选中组件拖动；「标题与构图」可改标题与画面位置'
             font_name: app.cjk_font
             font_size: '11.5sp'
             color: 0.56, 0.64, 0.72, 1
             size_hint_y: None
-            height: '30dp'
+            height: '22dp'
             text_size: self.width, self.height
             halign: 'left'
             valign: 'middle'

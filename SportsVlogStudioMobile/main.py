@@ -91,6 +91,53 @@ class TapCard(ButtonBehavior, BoxLayout):
             pass
 
 
+class CanvasHost(Widget):
+    """Widget that forwards touches (with grab) to a HUDTouchCanvas logic object."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.canvas_logic = None
+
+    def on_touch_down(self, touch):
+        c = self.canvas_logic
+        if c is None or self.disabled or not self.collide_point(*touch.pos):
+            return False
+        try:
+            if c.on_touch_down(touch):
+                try:
+                    touch.grab(self)
+                except Exception:
+                    pass
+                return True
+        except Exception:
+            traceback.print_exc()
+        return False
+
+    def on_touch_move(self, touch):
+        c = self.canvas_logic
+        if c is None or touch.grab_current is not self:
+            return False
+        try:
+            return bool(c.on_touch_move(touch))
+        except Exception:
+            traceback.print_exc()
+        return False
+
+    def on_touch_up(self, touch):
+        c = self.canvas_logic
+        if c is None or touch.grab_current is not self:
+            return False
+        try:
+            touch.ungrab(self)
+        except Exception:
+            pass
+        try:
+            return bool(c.on_touch_up(touch))
+        except Exception:
+            traceback.print_exc()
+        return False
+
+
 class DismissLayer(Widget):
     """Transparent area above a bottom sheet; a tap dismisses the sheet."""
 
@@ -132,6 +179,7 @@ class SportsVlogMobileApp(App):
     blank_png = StringProperty("")
     input_bg_png = StringProperty("")
     ime_px = NumericProperty(0)
+    cover_panel_open = BooleanProperty(False)
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -207,6 +255,10 @@ class SportsVlogMobileApp(App):
             if fp and fp not in fitcore.EXTRA_CN_FONTS:
                 fitcore.EXTRA_CN_FONTS.insert(0, fp)
 
+        try:
+            Factory.register("CanvasHost", cls=CanvasHost)
+        except Exception:
+            pass
         Builder.load_file(KV_FILE)
         root = Factory.RootWidget()
         # merge ids from every screen into root.ids for simple access
@@ -215,6 +267,8 @@ class SportsVlogMobileApp(App):
                 root.ids[key] = widget
         self.layout_canvas = HUDTouchCanvas(root.ids.layout_canvas_host)
         self.cover_canvas = HUDTouchCanvas(root.ids.cover_canvas_host)
+        root.ids.layout_canvas_host.canvas_logic = self.layout_canvas
+        root.ids.cover_canvas_host.canvas_logic = self.cover_canvas
         self._bind_canvas("layout", self.layout_canvas)
         self._bind_canvas("cover", self.cover_canvas)
         try:
@@ -280,6 +334,9 @@ class SportsVlogMobileApp(App):
         self.ime_px = px
         for m in list(self.popups):
             self._fit_popup_for_ime(m)
+
+    def toggle_cover_panel(self):
+        self.cover_panel_open = not self.cover_panel_open
 
     # ------------------------------------------------------------------ navigation / chrome
     def _on_screen_change(self, sm, name):
@@ -1245,6 +1302,62 @@ class SportsVlogMobileApp(App):
 
         self.run_bg(job, done)
 
+    def _android_password_dialog(self, title, on_ok, on_fail=None):
+        """Native AlertDialog with a password EditText -> Android shows its password keyboard."""
+        try:
+            from jnius import autoclass, PythonJavaClass, java_method, cast
+            act = autoclass("org.kivy.android.PythonActivity").mActivity
+            Builder = autoclass("android.app.AlertDialog$Builder")
+            EditText = autoclass("android.widget.EditText")
+            InputType = autoclass("android.text.InputType")
+            et = EditText(act)
+            et.setInputType(int(InputType.TYPE_CLASS_TEXT) | int(InputType.TYPE_TEXT_VARIATION_PASSWORD))
+            et.setSingleLine(True)
+            et.setHint("Garmin 密码")
+            holder = {"ok": False}
+
+            class OnClick(PythonJavaClass):
+                __javainterfaces__ = ["android/content/DialogInterface$OnClickListener"]
+                __javacontext__ = "app"
+
+                @java_method("(Landroid/content/DialogInterface;I)V")
+                def onClick(self, dialog, which):
+                    holder["ok"] = (int(which) == -1)
+
+            class OnDismiss(PythonJavaClass):
+                __javainterfaces__ = ["android/content/DialogInterface$OnDismissListener"]
+                __javacontext__ = "app"
+
+                @java_method("(Landroid/content/DialogInterface;)V")
+                def onDismiss(self, dialog):
+                    try:
+                        if holder.get("ok"):
+                            txt = str(et.getText().toString())
+                            Clock.schedule_once(lambda dt, v=txt: on_ok(v), 0)
+                    except Exception:
+                        traceback.print_exc()
+
+            click = OnClick()
+            dismiss = OnDismiss()
+            builder = Builder(act)
+            builder.setTitle(str(title))
+            builder.setView(et)
+            builder.setPositiveButton("确定", click)
+            try:
+                builder.setNegativeButton("取消", cast("android.content.DialogInterface$OnClickListener", None))
+            except Exception:
+                pass
+            dlg = builder.create()
+            dlg.setOnDismissListener(dismiss)
+            self._pwd_refs = (et, click, dismiss, holder)
+            dlg.show()
+            return True
+        except Exception as exc:
+            traceback.print_exc()
+            if on_fail:
+                on_fail(str(exc))
+            return False
+
     def _garmin_login_sheet(self, email_default="", cn_default=True, message=""):
         box = BoxLayout(orientation="vertical", spacing=dp(10))
         region = Factory.MDSpinner(text="中国区（garmin.cn）" if cn_default else "国际区（garmin.com）",
@@ -1253,13 +1366,48 @@ class SportsVlogMobileApp(App):
         pwd = Factory.MDInput(text="", hint_text="密码（仅首次需要，保存后下次自动登录）", password=True)
         status = Factory.MDLabel(text=message or "首次登录需输入账号密码；登录成功后会自动保存会话，下次打开直接进入活动列表。")
         b_login = Factory.MDPrimary(text="登录并读取活动")
-        for w in (region, email, pwd, status, b_login):
-            box.add_widget(w)
+        pwd_state = {"text": ""}
+
+        box.add_widget(region)
+        box.add_widget(email)
+        if self.is_android:
+            pwd.height = dp(0)
+            pwd.opacity = 0
+            pwd.disabled = True
+            pwd_btn = Factory.MDButton(text="输入密码（系统密码键盘）", height=dp(46))
+
+            def open_native_pwd(*a):
+                def on_ok(val):
+                    pwd_state["text"] = val
+                    pwd.text = val
+                    pwd_btn.text = "密码已输入（点此修改）"
+
+                def on_fail(msg):
+                    pwd_btn.height = dp(0)
+                    pwd_btn.opacity = 0
+                    pwd_btn.disabled = True
+                    pwd.disabled = False
+                    pwd.opacity = 1
+                    pwd.height = dp(46)
+                    pwd.focus = True
+                    status.text = f"系统密码键盘不可用，请直接输入：{msg[:60]}"
+
+                self._android_password_dialog("Garmin 密码", on_ok, on_fail)
+
+            pwd_btn.bind(on_press=open_native_pwd)
+            box.add_widget(pwd_btn)
+        box.add_widget(pwd)
+        box.add_widget(status)
+        box.add_widget(b_login)
         sheet = self.bottom_sheet("Garmin 账号", box, height=dp(470))
 
         def login_job():
             is_cn = region.text.startswith("中国区")
-            c = gm.connect(email.text.strip(), pwd.text, is_cn=is_cn, prompt_mfa=self._garmin_ask_mfa)
+            if self.is_android and pwd_state["text"] and pwd.disabled:
+                pw = pwd_state["text"]
+            else:
+                pw = pwd.text
+            c = gm.connect(email.text.strip(), pw, is_cn=is_cn, prompt_mfa=self._garmin_ask_mfa)
             acts = gm.list_activities(c, 20)
             return c, acts, is_cn
 

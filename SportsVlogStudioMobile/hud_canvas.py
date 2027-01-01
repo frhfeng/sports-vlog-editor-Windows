@@ -85,6 +85,11 @@ class HUDTouchCanvas(EventDispatcher):
         ox, oy, k = self._view()
         return (local_xy[0] - ox) / k, (local_xy[1] - oy) / k
 
+    def _touch_xy(self, touch):
+        """Window touch position -> HUD canvas coordinates (widget-local, then canvas)."""
+        w = self.widget
+        return self._to_canvas((touch.pos[0] - w.x, touch.pos[1] - w.y))
+
     def _hit(self, cx, cy):
         lay = self.layout
         if not lay:
@@ -234,14 +239,13 @@ class HUDTouchCanvas(EventDispatcher):
     def on_touch_down(self, touch):
         if not self.widget.collide_point(*touch.pos):
             return False
-        local = self.widget.to_local(*touch.pos)
-        cx, cy = self._to_canvas(local)
+        cx, cy = self._touch_xy(touch)
         self._touches.append(touch)
         if len(self._touches) == 2:
             self._drag = None
             t1, t2 = self._touches
-            p1 = self._to_canvas(self.widget.to_local(*t1.pos))
-            p2 = self._to_canvas(self.widget.to_local(*t2.pos))
+            p1 = self._touch_xy(t1)
+            p2 = self._touch_xy(t2)
             dist = ((p1[0] - p2[0]) ** 2 + (p1[1] - p2[1]) ** 2) ** 0.5
             self._pinch = {"dist": max(1.0, dist), "factor": 1.0}
             return True
@@ -276,8 +280,8 @@ class HUDTouchCanvas(EventDispatcher):
             return False
         if len(self._touches) >= 2 and self._pinch:
             t1, t2 = self._touches[0], self._touches[1]
-            p1 = self._to_canvas(self.widget.to_local(*t1.pos))
-            p2 = self._to_canvas(self.widget.to_local(*t2.pos))
+            p1 = self._touch_xy(t1)
+            p2 = self._touch_xy(t2)
             dist = ((p1[0] - p2[0]) ** 2 + (p1[1] - p2[1]) ** 2) ** 0.5
             self._pinch["factor"] = max(1.0, dist) / self._pinch["dist"]
             self._scale_group(self._pinch["factor"], commit=False)
@@ -285,7 +289,7 @@ class HUDTouchCanvas(EventDispatcher):
         if self._drag and self.layout:
             drag = self._drag
             names = [n for n in drag["names"] if n in drag["orig"] and n in self.layout]
-            cx, cy = self._to_canvas(self.widget.to_local(*touch.pos))
+            cx, cy = self._touch_xy(touch)
             dx, dy = cx - drag["sx"], cy - drag["sy"]
             dx, dy = self._clamp_group_delta(names, drag["orig"], dx, dy)
             moved = {n: (drag["orig"][n][0] + dx, drag["orig"][n][1] + dy) for n in names}
