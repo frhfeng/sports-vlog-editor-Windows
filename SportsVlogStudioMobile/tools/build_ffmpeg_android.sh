@@ -63,8 +63,9 @@ export PKG_CONFIG_LIBDIR="$WORK/prefix/lib/pkgconfig"
   --pkg-config=pkg-config \
   --sysroot="$SYSROOT" \
   --enable-gpl --enable-libx264 --enable-small \
+  --enable-zlib \
   --disable-autodetect --disable-mediacodec --disable-jni \
-  --disable-indevs --disable-outdevs --disable-network \
+  --disable-indevs --enable-indev=lavfi --disable-outdevs --disable-network \
   --disable-doc --disable-debug --disable-symver --disable-ffplay \
   --enable-static --disable-shared \
   --extra-cflags="-O2 -fPIC" \
@@ -72,6 +73,8 @@ export PKG_CONFIG_LIBDIR="$WORK/prefix/lib/pkgconfig"
   --extra-libs="-lm"
 make -j"$(nproc)" ffmpeg ffprobe
 "$STRIP" --strip-all ffmpeg ffprobe
+echo "[ff] key components:"
+grep -E "CONFIG_(LAVFI_INDEV|BMP_ENCODER|PNG_ENCODER|LIBX264_ENCODER|AAC_ENCODER|ZLIB) " ffbuild/config_components.h || true
 cp -f ffmpeg "$OUT_DIR/libffmpeg.so"
 cp -f ffprobe "$OUT_DIR/libffprobe.so"
 if [ -x "$TOOLCHAIN/bin/llvm-readelf" ]; then

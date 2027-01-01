@@ -231,12 +231,12 @@ def infer_start_ts(filename, creation_time, tz_offset=8.0, fallback_ts=None):
 
 
 def extract_frame_png(path, t, vf=None, timeout=60):
-    """Grab one frame as PIL RGB image (PNG through ffmpeg pipe)."""
+    """Grab one frame as PIL RGB image (BMP through ffmpeg pipe: internal encoder, no zlib needed)."""
     ff, fp = require_ffmpeg()
     cmd = [ff, "-v", "error", "-ss", f"{max(0.0, float(t)):.3f}", "-i", path, "-frames:v", "1"]
     if vf:
         cmd += ["-vf", vf]
-    cmd += ["-f", "image2pipe", "-vcodec", "png", "-"]
+    cmd += ["-f", "image2pipe", "-vcodec", "bmp", "-"]
     rc, out, err = run_cmd(cmd, timeout=timeout)
     if rc != 0 or not out:
         raise RuntimeError(f"视频取帧失败: {err.strip()[:200]}")
