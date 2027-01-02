@@ -217,12 +217,22 @@ class Scene:
         S = cl["S"]
         RX0, RY0, RX1, RY1 = cl["RX0"], cl["RY0"], cl["RX1"], cl["RY1"]
         RW, RH = RX1 - RX0, RY1 - RY0
-        pts = project_points(self.sec_table, cl["box"], self.caps["lat_ref_cos"])
-        pts_hi_box = [((x - RX0) * S, (y - RY0) * S) for x, y in pts]
+        pts_raw = project_points(self.sec_table, cl["box"], self.caps["lat_ref_cos"])
+        # static background route is drawn once at full detail
+        pts_raw_hi = [((x - RX0) * S, (y - RY0) * S) for x, y in pts_raw]
         base = Image.new("RGBA", (W, H), (8, 12, 20, 255))
         base_hi = Image.new("RGBA", (RW * S, RH * S), (0, 0, 0, 0))
-        ImageDraw.Draw(base_hi).line(pts_hi_box, fill=(140, 165, 170, 95), width=6 * S, joint="curve")
+        ImageDraw.Draw(base_hi).line(pts_raw_hi, fill=(140, 165, 170, 95), width=6 * S, joint="curve")
         base.alpha_composite(base_hi.resize((RW, RH), LANCZOS), (RX0, RY0))
+        # animated trail uses a thinned polyline (<= 360 pts): visually identical at 880px,
+        # but avoids tens of thousands of segment draws per frame on long runs
+        if len(pts_raw) > 360:
+            step = len(pts_raw) / 360.0
+            pts = [pts_raw[min(len(pts_raw) - 1, int(i * step))] for i in range(360)]
+            pts.append(pts_raw[-1])
+        else:
+            pts = list(pts_raw)
+        pts_hi_box = [((x - RX0) * S, (y - RY0) * S) for x, y in pts]
 
         hrs = [r["hr"] for r in self.sec_table if r["hr"] > 0]
         temps = [r["temp"] for r in self.sec_table if r["temp"] is not None]
@@ -251,12 +261,21 @@ class Scene:
         RW, RH, S = RX1 - RX0, RY1 - RY0, cl["S"]
         f_num, f_unit, sprite, sub = cc["f_num"], cc["f_unit"], cc["sprite"], cc["sub"]
         sr = sprite.width // 2
+        pts1 = [(x / float(S), y / float(S)) for (x, y) in pts_hi_box]
         n_pts = len(pts)
         total_frames = max(1, int(round(duration * fps)))
         anim_start = min(0.25, duration * 0.08)
         anim_end = max(anim_start + 0.5, duration - min(0.55, duration * 0.16))
         fade = min(0.35, duration * 0.15)
         num_y, sub_y = cl["num_y"], cl["sub_y"]
+        # subtitle + labels never change during the intro: render once into a transparent layer
+        sub_img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        sd = ImageDraw.Draw(sub_img)
+        tot_w = sum(sd.textbbox((0, 0), txt, font=fnt)[2] for fnt, txt in sub)
+        sx0 = (W - tot_w) / 2.0
+        for fnt, txt in sub:
+            draw_shadow_text(sd, (sx0, sub_y), txt, fnt, fill=(195, 220, 215, 230), anchor="lm")
+            sx0 += sd.textbbox((0, 0), txt, font=fnt)[2]
 
         for fi in range(total_frames):
             t = fi / fps
@@ -275,12 +294,13 @@ class Scene:
 
             frame = base.copy()
             if i0 >= 1:
-                hi = Image.new("RGBA", (RW * S, RH * S), (0, 0, 0, 0))
+                # draw the travelled route directly at 1x (no per-frame 2x supersample + resize)
+                hi = Image.new("RGBA", (RW, RH), (0, 0, 0, 0))
                 hd = ImageDraw.Draw(hi)
-                trav = pts_hi_box[: i0 + 1] + [((hx - RX0) * S, (hy - RY0) * S)]
-                hd.line(trav, fill=(34, 227, 212, 95), width=16 * S, joint="curve")
-                hd.line(trav, fill=(88, 240, 198, 245), width=6 * S, joint="curve")
-                frame.alpha_composite(hi.resize((RW, RH), LANCZOS), (RX0, RY0))
+                trav = pts1[: i0 + 1] + [(hx - RX0, hy - RY0)]
+                hd.line(trav, fill=(34, 227, 212, 95), width=16, joint="curve")
+                hd.line(trav, fill=(88, 240, 198, 245), width=6, joint="curve")
+                frame.alpha_composite(hi, (RX0, RY0))
             frame.alpha_composite(sprite, (int(hx - sr), int(hy - sr)))
             d = ImageDraw.Draw(frame)
 
@@ -291,11 +311,7 @@ class Scene:
             x0 = (W - (nw + uw)) / 2.0
             draw_shadow_text(d, (x0, num_y), num_str, f_num, fill=(245, 255, 252, 255), anchor="lm")
             draw_shadow_text(d, (x0 + nw, num_y + 14), unit_str, f_unit, fill=(79, 244, 210, 245), anchor="lm")
-            tot_w = sum(d.textbbox((0, 0), txt, font=fnt)[2] for fnt, txt in sub)
-            sx = (W - tot_w) / 2.0
-            for fnt, txt in sub:
-                draw_shadow_text(d, (sx, sub_y), txt, fnt, fill=(195, 220, 215, 230), anchor="lm")
-                sx += d.textbbox((0, 0), txt, font=fnt)[2]
+            frame.alpha_composite(sub_img)
 
             alpha_mul = 1.0
             if t < fade:
