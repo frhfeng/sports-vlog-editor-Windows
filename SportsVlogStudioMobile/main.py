@@ -478,77 +478,24 @@ class SportsVlogMobileApp(App):
 
     # ------------------------------------------------------------------ gallery export
     def _export_to_gallery(self, path, is_video):
-        """Publish a finished file into MediaStore Movies/Pictures.
+        """Publish a finished file into MediaStore Movies/Pictures via the Java GalleryExporter.
 
-        Returns (display_path, error_text). Uses explicit Java types to avoid pyjnius overload issues.
+        Returns (public_display_path, error_text).
         """
         if not self.is_android:
             return "", ""
         if not path or not os.path.isfile(path):
             return "", "文件不存在"
-        uri = None
         try:
-            from jnius import autoclass, cast
+            from jnius import autoclass
+
             act = autoclass("org.kivy.android.PythonActivity").mActivity
-            cr = act.getContentResolver()
-            ContentValues = autoclass("android.content.ContentValues")
-            Environment = autoclass("android.os.Environment")
-            Version = autoclass("android.os.Build$VERSION")
-            Integer = autoclass("java.lang.Integer")
-            sdk = int(Version.SDK_INT)
-
-            def jint(v):
-                v = int(v)
-                try:
-                    return Integer.valueOf(v)
-                except Exception:
-                    return Integer(v)
-
-            if is_video:
-                Media = autoclass("android.provider.MediaStore$Video$Media")
-                mime = "video/mp4"
-                rel = str(Environment.DIRECTORY_MOVIES) + "/SportsVlogStudio"
-            else:
-                Media = autoclass("android.provider.MediaStore$Images$Media")
-                mime = "image/jpeg"
-                rel = str(Environment.DIRECTORY_PICTURES) + "/SportsVlogStudio"
-            col = Media.EXTERNAL_CONTENT_URI
-            name = os.path.basename(path)
-            vals = ContentValues()
-            vals.put("_display_name", name)
-            vals.put("mime_type", mime)
-            if sdk >= 29:
-                vals.put("relative_path", rel)
-                vals.put("is_pending", jint(1))
-            uri = cr.insert(col, vals)
-            if uri is None:
-                raise RuntimeError("MediaStore.insert 返回空")
-            pfd = cr.openFileDescriptor(uri, "w")
-            if pfd is None:
-                raise RuntimeError("openFileDescriptor 返回空")
-            fd = pfd.getFd()
-            try:
-                with open(path, "rb") as src, os.fdopen(os.dup(fd), "wb") as out:
-                    shutil.copyfileobj(src, out, 1024 * 1024)
-                    out.flush()
-            finally:
-                try:
-                    pfd.close()
-                except Exception:
-                    pass
-            if sdk >= 29:
-                done_vals = ContentValues()
-                done_vals.put("is_pending", jint(0))
-                cr.update(uri, done_vals, None, None)
-            return f"{rel}/{name}", ""
+            Exporter = autoclass("com.frhfeng.svsutil.GalleryExporter")
+            display = str(Exporter.export(act, str(path), bool(is_video)))
+            return display, ""
         except Exception as exc:
             traceback.print_exc()
-            if uri is not None:
-                try:
-                    autoclass("org.kivy.android.PythonActivity").mActivity.getContentResolver().delete(uri, None, None)
-                except Exception:
-                    pass
-            return "", str(exc)[:140]
+            return "", str(exc)[:160]
 
     # ------------------------------------------------------------------ config / toast / threads
     def load_cfg(self):
@@ -1376,85 +1323,60 @@ class SportsVlogMobileApp(App):
         self.run_bg(job, done)
 
     def _android_password_dialog(self, title, on_ok, on_fail=None):
-        """Native AlertDialog with a TYPE_TEXT_VARIATION_PASSWORD EditText -> Android password keyboard.
-
-        Uses only basic Android classes and polls Dialog.isShowing() (no Java interface proxies),
-        so it is robust across ROMs.
-        """
+        """Show the native Android password dialog (implemented in Java: PasswordDialog)."""
         try:
-            from jnius import autoclass, cast
+            from jnius import autoclass
             act = autoclass("org.kivy.android.PythonActivity").mActivity
-            Builder = autoclass("android.app.AlertDialog$Builder")
-            EditText = autoclass("android.widget.EditText")
-            InputType = autoclass("android.text.InputType")
-            CharSequence = "java.lang.CharSequence"
-            et = EditText(act)
-            et.setInputType(int(InputType.TYPE_CLASS_TEXT) | int(InputType.TYPE_TEXT_VARIATION_PASSWORD))
-            try:
-                et.setSingleLine()          # no-arg overload: avoids boolean overload ambiguity
-            except Exception:
-                pass
-            try:
-                et.setHint(cast(CharSequence, "Garmin 密码"))
-            except Exception:
-                pass
-            try:
-                EditorInfo = autoclass("android.view.inputmethod.EditorInfo")
-                et.setImeOptions(int(EditorInfo.IME_ACTION_DONE))
-            except Exception:
-                pass
-            builder = Builder(act)
-            try:
-                builder.setTitle(cast(CharSequence, str(title)))
-            except Exception:
-                pass
-            builder.setView(et)
-            try:
-                null_listener = cast("android.content.DialogInterface$OnClickListener", None)
-            except Exception:
-                null_listener = None
-            for label in ("确定",):
-                try:
-                    builder.setPositiveButton(cast(CharSequence, label), null_listener)
-                except Exception:
-                    try:
-                        builder.setPositiveButton(label, null_listener)
-                    except Exception:
-                        pass
-            try:
-                builder.setNegativeButton(cast(CharSequence, "取消"), null_listener)
-            except Exception:
-                pass
-            dlg = builder.create()
-            self._pwd_dlg = dlg
-            self._pwd_et = et
-            dlg.show()
-
-            def poll(dt):
-                try:
-                    if dlg.isShowing():
-                        return True
-                except Exception:
-                    pass
-                self._pwd_dlg = None
-                try:
-                    val = str(et.getText().toString() or "")
-                except Exception:
-                    val = ""
-                if val:
-                    try:
-                        on_ok(val)
-                    except Exception:
-                        traceback.print_exc()
-                return False
-
-            Clock.schedule_interval(poll, 0.15)
-            return True
+            Helper = autoclass("com.frhfeng.svsutil.PasswordDialog")
+            Helper.show(act, str(title))
         except Exception as exc:
             traceback.print_exc()
             if on_fail:
                 on_fail(str(exc))
             return False
+        state = {"shown": False, "ticks": 0, "done": False}
+
+        def poll(dt):
+            try:
+                if state["done"]:
+                    return False
+                showing = False
+                try:
+                    showing = bool(Helper.isShowing())
+                except Exception:
+                    showing = False
+                if showing:
+                    state["shown"] = True
+                    return True
+                if not state["shown"]:
+                    state["ticks"] += 1
+                    err = ""
+                    try:
+                        err = str(Helper.getLastError() or "")
+                    except Exception:
+                        err = ""
+                    if state["ticks"] >= 8 or err:
+                        state["done"] = True
+                        if on_fail:
+                            on_fail(err or "原生密码对话框未能显示")
+                        return False
+                    return True
+                state["done"] = True
+                ok, val = False, ""
+                try:
+                    ok = bool(Helper.wasConfirmed())
+                    val = str(Helper.getResult() or "")
+                except Exception:
+                    ok, val = False, ""
+                if ok and val:
+                    Clock.schedule_once(lambda dt2, v=val: on_ok(v), 0)
+                return False
+            except Exception:
+                traceback.print_exc()
+                return False
+
+        Clock.schedule_interval(poll, 0.15)
+        return True
 
     def _garmin_login_sheet(self, email_default="", cn_default=True, message=""):
         box = BoxLayout(orientation="vertical", spacing=dp(10))

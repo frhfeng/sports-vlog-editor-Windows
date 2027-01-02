@@ -55,6 +55,7 @@ class HUDTouchCanvas(EventDispatcher):
         self._drag = None
         self._touches = []
         self._pinch = None
+        self._pending = None
         self._guides = []
         widget.bind(size=lambda *a: self.redraw(), pos=lambda *a: self.redraw())
 
@@ -243,6 +244,7 @@ class HUDTouchCanvas(EventDispatcher):
         self._touches.append(touch)
         if len(self._touches) == 2:
             self._drag = None
+            self._pending = None
             t1, t2 = self._touches
             p1 = self._touch_xy(t1)
             p2 = self._touch_xy(t2)
@@ -253,15 +255,16 @@ class HUDTouchCanvas(EventDispatcher):
             return True
         name = self._hit(cx, cy)
         if self.multi_mode:
-            if name:
-                if name in self.selected:
-                    self.selected = [n for n in self.selected if n != name]
-                else:
-                    self.selected = list(self.selected) + [name]
-                self.dispatch("on_selection", list(self.selected))
-                self.dispatch("on_status", f"已选 {len(self.selected)} 个组件")
-                self.redraw()
+            # Resolve on release: a tap toggles selection, a drag moves the selected group.
+            self._pending = None
+            if name and self.layout:
+                in_sel = name in self.selected
+                names = list(self.selected) if in_sel else [name]
+                orig = {n: (self.layout[n]["x"], self.layout[n]["y"]) for n in names if n in self.layout}
+                if orig:
+                    self._pending = {"name": name, "sx": cx, "sy": cy, "orig": orig, "single": (not in_sel)}
             return True
+        self._pending = None
         if not name:
             self.clear_selection()
             return True
@@ -275,6 +278,22 @@ class HUDTouchCanvas(EventDispatcher):
         self.redraw()
         return True
 
+    def _start_drag_from_pending(self):
+        pend = self._pending
+        self._pending = None
+        if not pend or not self.layout:
+            return
+        if pend["single"]:
+            nm = pend["name"]
+            self.selected = [nm]
+            self.dispatch("on_selection", list(self.selected))
+        names = [n for n in pend["orig"].keys() if n in self.layout]
+        if not names:
+            return
+        self._drag = {"names": names, "orig": dict(pend["orig"]), "sx": pend["sx"], "sy": pend["sy"]}
+        self._guides = []
+        self.dispatch("on_status", f"拖动 {len(names)} 个组件…")
+
     def on_touch_move(self, touch):
         if touch not in self._touches:
             return False
@@ -286,6 +305,11 @@ class HUDTouchCanvas(EventDispatcher):
             self._pinch["factor"] = max(1.0, dist) / self._pinch["dist"]
             self._scale_group(self._pinch["factor"], commit=False)
             return True
+        if self._pending is not None and self._drag is None and self.layout:
+            cx0, cy0 = self._touch_xy(touch)
+            dx0, dy0 = cx0 - self._pending["sx"], cy0 - self._pending["sy"]
+            if (dx0 * dx0 + dy0 * dy0) ** 0.5 >= 6.0:
+                self._start_drag_from_pending()
         if self._drag and self.layout:
             drag = self._drag
             names = [n for n in drag["names"] if n in drag["orig"] and n in self.layout]
@@ -309,6 +333,18 @@ class HUDTouchCanvas(EventDispatcher):
         if touch not in self._touches:
             return False
         self._touches.remove(touch)
+        if self.multi_mode and self._pending is not None and self._drag is None:
+            pend = self._pending
+            self._pending = None
+            nm = pend["name"]
+            if nm in self.selected:
+                self.selected = [n for n in self.selected if n != nm]
+            else:
+                self.selected = list(self.selected) + [nm]
+            self.dispatch("on_selection", list(self.selected))
+            self.dispatch("on_status", f"已选 {len(self.selected)} 个组件")
+            self.redraw()
+            return True
         if self._pinch and len(self._touches) < 2:
             self._pinch = None
             self.dispatch("on_need_sprites", list(self.selected))
@@ -316,6 +352,7 @@ class HUDTouchCanvas(EventDispatcher):
             self.redraw()
         elif self._drag and not self._touches:
             self._drag = None
+            self._pending = None
             self._guides = []
             self.dispatch("on_changed")
             self.redraw()
