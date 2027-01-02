@@ -52,4 +52,17 @@ patch(
     '''                    getApplicationInfo().nativeLibraryDir + "/" + "libpybundle",''',
     '''                    "pybundle",''',
 )
+# 4) allow source distributions for pure-Python modules that publish no wheel (e.g. fitparse)
+patch(
+    "pythonforandroid/build.py",
+    """            '--target', ctx.get_site_packages_dir(arch),
+            '--upgrade', '--ignore-installed', '--no-deps',
+            '--disable-pip-version-check', '--only-binary=:all:',
+""",
+    """            '--target', ctx.get_site_packages_dir(arch),
+            '--upgrade', '--ignore-installed', '--no-deps',
+            '--disable-pip-version-check',
+""",
+)
+
 print("p4a patched OK")
