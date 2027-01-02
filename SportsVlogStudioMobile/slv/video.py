@@ -263,14 +263,16 @@ def _is_android_runtime():
 def _x264_preset(W, H):
     """Software x264 preset tuned for mobile SoCs (speed first, target bitrate kept)."""
     if _is_android_runtime():
-        return "superfast" if max(int(W), int(H)) >= 2000 else "veryfast"
+        # Hardware-less x264: superfast is ~2x faster than veryfast at the same target bitrate,
+        # which matters most on phone SoCs (especially 4K / native output).
+        return "superfast"
     return "medium"
 
 
 def _encode_segment(out_path, W, H, fps, bitrate, frames_iter, total_frames,
                     video_input=None, duration=None, has_audio=False, gain_db=0.0,
                     progress_cb=None, cancel=None, label="", desniff=False,
-                    overlay_rate=None, seg_progress=None):
+                    overlay_rate=None, seg_progress=None, raw_size=None):
     """Encode one H.264/AAC segment.
 
     overlay_rate=None: frames_iter yields one full RGBA frame per output frame (intro cards).
@@ -308,9 +310,14 @@ def _encode_segment(out_path, W, H, fps, bitrate, frames_iter, total_frames,
             fc += "[2:a]anull[a]"
         maps = ["-map", "[v]", "-map", "[a]"]
     else:
-        cmd += ["-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{H}", "-r", _fps_str(fps), "-i", "pipe:0"]
+        rw, rh = (int(raw_size[0]), int(raw_size[1])) if raw_size else (W, H)
+        cmd += ["-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{rw}x{rh}", "-r", _fps_str(fps), "-i", "pipe:0"]
         cmd += ["-f", "lavfi", "-t", f"{duration:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
-        fc = "[0:v]format=yuv420p[v]"
+        if (rw, rh) != (W, H):
+            # intro card is drawn at design resolution and upscaled by ffmpeg (fast bilinear)
+            fc = f"[0:v]scale={W}:{H}:flags=bilinear,format=yuv420p[v]"
+        else:
+            fc = "[0:v]format=yuv420p[v]"
         maps = ["-map", "[v]", "-map", "1:a"]
     cmd += ["-filter_complex", fc, *maps,
             "-c:v", "libx264", "-preset", preset, "-b:v", str(bitrate), "-pix_fmt", "yuv420p",
@@ -361,8 +368,9 @@ def _encode_segment(out_path, W, H, fps, bitrate, frames_iter, total_frames,
                 raise RenderCancelled()
             if fr.mode != "RGBA":
                 fr = fr.convert("RGBA")
-            if fr.size != (W, H):
-                fr = fr.resize((W, H), Image.Resampling.BILINEAR)
+            _want = (int(raw_size[0]), int(raw_size[1])) if (raw_size and overlay_rate is None and not video_input) else (W, H)
+            if fr.size != _want:
+                fr = fr.resize(_want, Image.Resampling.BILINEAR)
             try:
                 proc.stdin.write(fr.tobytes())
             except (BrokenPipeError, OSError):
@@ -416,6 +424,13 @@ def render_video(fit_path, orientation, layout, weather_samples, tz_offset, clip
     ff, _ = require_ffmpeg()
     if not clips:
         raise RuntimeError("项目中没有视频片段。")
+    if native_size:
+        nw, nh = int(native_size[0]), int(native_size[1])
+        if orientation == "portrait" and nw > nh:
+            nw, nh = nh, nw
+        elif orientation == "landscape" and nh > nw:
+            nw, nh = nh, nw
+        native_size = (nw - nw % 2, nh - nh % 2)
     scene = Scene(fit_path, orientation, layout, weather_samples, tz_offset, city=city,
                   native_size=native_size)
     W, H = scene.W, scene.H
@@ -473,14 +488,6 @@ def render_video(fit_path, orientation, layout, weather_samples, tz_offset, clip
             if kind == "intro":
                 label = f"轨迹开场卡 {intro_sec:.1f}s"
                 frames = scene.card_frames(intro_sec, fps)
-                if (W, H) != (scene.design_w, scene.design_h):
-                    _base_frames = frames
-
-                    def frames_native(_src=_base_frames, _W=W, _H=H):
-                        for _f in _src:
-                            yield _f.resize((_W, _H), Image.Resampling.LANCZOS)
-
-                    frames = frames_native()
                 dur = intro_sec
                 counter = {"n": 0}
 
@@ -494,7 +501,8 @@ def render_video(fit_path, orientation, layout, weather_samples, tz_offset, clip
                         yield f
 
                 _encode_segment(seg_path, W, H, fps, bitrate, wrapped(), nf, video_input=None,
-                                duration=dur, progress_cb=cb, cancel=cancel, label=label)
+                                duration=dur, progress_cb=cb, cancel=cancel, label=label,
+                                raw_size=(scene.design_w, scene.design_h))
             else:
                 c = clips[ci]
                 label = f"正片 {ci + 1}/{len(clips)} {c['name']}"

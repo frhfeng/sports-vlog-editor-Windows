@@ -319,6 +319,11 @@ class Project:
         if not cand:
             return None
         w, h = int(cand[0]["width"]), int(cand[0]["height"])
+        # portrait projects must never end up with a landscape canvas (and vice versa)
+        if ori == "portrait" and w > h:
+            w, h = h, w
+        elif ori == "landscape" and h > w:
+            w, h = h, w
         w -= w % 2
         h -= h % 2
         if w < 64 or h < 64:
