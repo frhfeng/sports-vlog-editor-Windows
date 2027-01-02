@@ -245,6 +245,9 @@ class SportsVlogMobileApp(App):
         self._pick_cb = None
         self._ime_classes = None
         self._ime_poll_last = -1
+        self._gallery_exporter = None
+        self._ime_helper = None
+        self._android_activity = None
         self.is_android = platform == "android"
         self._asset_fonts = []
         if self.is_android:
@@ -300,6 +303,14 @@ class SportsVlogMobileApp(App):
             Factory.register("ToggleSwitch", cls=ToggleSwitch)
         except Exception:
             pass
+        if self.is_android:
+            try:
+                from jnius import autoclass
+                self._android_activity = autoclass("org.kivy.android.PythonActivity").mActivity
+                self._gallery_exporter = autoclass("com.frhfeng.svsutil.GalleryExporter")
+                self._ime_helper = autoclass("com.frhfeng.svsutil.ImeTypeHelper")
+            except Exception:
+                traceback.print_exc()
         Builder.load_file(KV_FILE)
         root = Factory.RootWidget()
         # merge ids from every screen into root.ids for simple access
@@ -487,11 +498,14 @@ class SportsVlogMobileApp(App):
         if not path or not os.path.isfile(path):
             return "", "文件不存在"
         try:
-            from jnius import autoclass
-
-            act = autoclass("org.kivy.android.PythonActivity").mActivity
-            Exporter = autoclass("com.frhfeng.svsutil.GalleryExporter")
-            display = str(Exporter.export(act, str(path), bool(is_video)))
+            exp = self._gallery_exporter
+            act = self._android_activity
+            if exp is None or act is None:
+                from jnius import autoclass
+                act = act or autoclass("org.kivy.android.PythonActivity").mActivity
+                exp = exp or autoclass("com.frhfeng.svsutil.GalleryExporter")
+                self._android_activity, self._gallery_exporter = act, exp
+            display = str(exp.export(act, str(path), bool(is_video)))
             return display, ""
         except Exception as exc:
             traceback.print_exc()
@@ -1322,61 +1336,29 @@ class SportsVlogMobileApp(App):
 
         self.run_bg(job, done)
 
-    def _android_password_dialog(self, title, on_ok, on_fail=None):
-        """Show the native Android password dialog (implemented in Java: PasswordDialog)."""
+    def _set_ime_password(self, on):
+        """Switch the SDL2 Android IME between normal text and secure password keyboard."""
+        if not self.is_android:
+            return
         try:
-            from jnius import autoclass
-            act = autoclass("org.kivy.android.PythonActivity").mActivity
-            Helper = autoclass("com.frhfeng.svsutil.PasswordDialog")
-            Helper.show(act, str(title))
-        except Exception as exc:
-            traceback.print_exc()
-            if on_fail:
-                on_fail(str(exc))
-            return False
-        state = {"shown": False, "ticks": 0, "done": False}
+            helper = self._ime_helper
+            act = self._android_activity
+            if helper is None or act is None:
+                from jnius import autoclass
+                act = act or autoclass("org.kivy.android.PythonActivity").mActivity
+                helper = helper or autoclass("com.frhfeng.svsutil.ImeTypeHelper")
+                self._android_activity, self._ime_helper = act, helper
+            if helper is not None and act is not None:
+                helper.setPasswordMode(act, bool(on))
 
-        def poll(dt):
-            try:
-                if state["done"]:
-                    return False
-                showing = False
-                try:
-                    showing = bool(Helper.isShowing())
-                except Exception:
-                    showing = False
-                if showing:
-                    state["shown"] = True
-                    return True
-                if not state["shown"]:
-                    state["ticks"] += 1
-                    err = ""
+                def again(dt):
                     try:
-                        err = str(Helper.getLastError() or "")
+                        helper.setPasswordMode(act, bool(on))
                     except Exception:
-                        err = ""
-                    if state["ticks"] >= 8 or err:
-                        state["done"] = True
-                        if on_fail:
-                            on_fail(err or "原生密码对话框未能显示")
-                        return False
-                    return True
-                state["done"] = True
-                ok, val = False, ""
-                try:
-                    ok = bool(Helper.wasConfirmed())
-                    val = str(Helper.getResult() or "")
-                except Exception:
-                    ok, val = False, ""
-                if ok and val:
-                    Clock.schedule_once(lambda dt2, v=val: on_ok(v), 0)
-                return False
-            except Exception:
-                traceback.print_exc()
-                return False
-
-        Clock.schedule_interval(poll, 0.15)
-        return True
+                        pass
+                Clock.schedule_once(again, 0.18)
+        except Exception:
+            traceback.print_exc()
 
     def _garmin_login_sheet(self, email_default="", cn_default=True, message=""):
         box = BoxLayout(orientation="vertical", spacing=dp(10))
@@ -1386,48 +1368,16 @@ class SportsVlogMobileApp(App):
         pwd = Factory.MDInput(text="", hint_text="密码（仅首次需要，保存后下次自动登录）", password=True)
         status = Factory.MDLabel(text=message or "首次登录需输入账号密码；登录成功后会自动保存会话，下次打开直接进入活动列表。")
         b_login = Factory.MDPrimary(text="登录并读取活动")
-        pwd_state = {"text": ""}
-
-        box.add_widget(region)
-        box.add_widget(email)
+        for w in (region, email, pwd, status, b_login):
+            box.add_widget(w)
         if self.is_android:
-            pwd.height = dp(0)
-            pwd.opacity = 0
-            pwd.disabled = True
-            pwd_btn = Factory.MDButton(text="输入密码（系统密码键盘）", height=dp(46))
-
-            def open_native_pwd(*a):
-                def on_ok(val):
-                    pwd_state["text"] = val
-                    pwd.text = val
-                    pwd_btn.text = "密码已输入（点此修改）"
-
-                def on_fail(msg):
-                    pwd_btn.height = dp(0)
-                    pwd_btn.opacity = 0
-                    pwd_btn.disabled = True
-                    pwd.disabled = False
-                    pwd.opacity = 1
-                    pwd.height = dp(46)
-                    pwd.focus = True
-                    status.text = f"系统密码键盘不可用，请直接输入：{msg[:150]}"
-
-                self._android_password_dialog("Garmin 密码", on_ok, on_fail)
-
-            pwd_btn.bind(on_press=open_native_pwd)
-            box.add_widget(pwd_btn)
-        box.add_widget(pwd)
-        box.add_widget(status)
-        box.add_widget(b_login)
+            pwd.bind(focus=lambda inst, val: self._set_ime_password(bool(val)))
+            email.bind(focus=lambda inst, val: (not val) or self._set_ime_password(False))
         sheet = self.bottom_sheet("Garmin 账号", box, height=dp(470))
 
         def login_job():
             is_cn = region.text.startswith("中国区")
-            if self.is_android and pwd_state["text"] and pwd.disabled:
-                pw = pwd_state["text"]
-            else:
-                pw = pwd.text
-            c = gm.connect(email.text.strip(), pw, is_cn=is_cn, prompt_mfa=self._garmin_ask_mfa)
+            c = gm.connect(email.text.strip(), pwd.text, is_cn=is_cn, prompt_mfa=self._garmin_ask_mfa)
             acts = gm.list_activities(c, 20)
             return c, acts, is_cn
 

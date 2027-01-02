@@ -68,6 +68,35 @@ jobs:
           echo "build-tools: $(ls "$SDK/build-tools")"
           echo "platforms: $(ls "$SDK/platforms")"
           "$SDK/tools/bin/sdkmanager" --sdk_root="$SDK" --list_installed | head -10
+      - name: Prepare p4a (assets pybundle) and NDK 16KB alignment
+        run: |
+          set -e
+          P4A="$GITHUB_WORKSPACE/p4a-src"
+          rm -rf "$P4A"
+          git clone --depth 1 --branch develop https://github.com/kivy/python-for-android.git "$P4A"
+          python3 SportsVlogStudioMobile/tools/patch_p4a.py "$P4A"
+          NDK="$HOME/android-ndk-r28c"
+          if [ ! -d "$NDK" ]; then
+            curl -fsSL --retry 4 --retry-delay 2 -o /tmp/ndk.zip https://dl.google.com/android/repository/android-ndk-r28c-linux.zip
+            rm -rf /tmp/ndkx && mkdir -p /tmp/ndkx
+            unzip -q /tmp/ndk.zip -d /tmp/ndkx
+            mv /tmp/ndkx/android-ndk-r28c "$NDK"
+          fi
+          bash SportsVlogStudioMobile/tools/patch_ndk_pagesize.sh "$NDK"
+          python3 - "$P4A" "$NDK" <<'PY'
+          import sys
+          p = "SportsVlogStudioMobile/buildozer.spec"
+          s = open(p, encoding="utf-8").read()
+          lines = [l for l in s.splitlines() if not l.startswith("p4a.source_dir") and not l.startswith("android.ndk_path")]
+          out = []
+          for l in lines:
+              out.append(l)
+              if l.strip() == "[app]":
+                  out.append("p4a.source_dir = " + sys.argv[1])
+                  out.append("android.ndk_path = " + sys.argv[2])
+          open(p, "w", encoding="utf-8", newline="\n").write("\n".join(out) + "\n")
+          print("spec patched:", sys.argv[1], sys.argv[2])
+          PY
       - name: Download ffmpeg binaries into jniLibs
         uses: actions/download-artifact@v4
         with:

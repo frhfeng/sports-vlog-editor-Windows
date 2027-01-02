@@ -80,7 +80,7 @@ export PKG_CONFIG_LIBDIR="$WORK/prefix/lib/pkgconfig"
   --disable-doc --disable-debug --disable-symver --disable-ffplay \
   --enable-static --disable-shared \
   --extra-cflags="-O2 -fPIC" \
-  --extra-ldflags="" \
+  --extra-ldflags="-Wl,-z,max-page-size=16384" \
   --extra-libs="-lm"
 make -j"$(nproc)" ffmpeg ffprobe
 "$STRIP" --strip-all ffmpeg ffprobe
